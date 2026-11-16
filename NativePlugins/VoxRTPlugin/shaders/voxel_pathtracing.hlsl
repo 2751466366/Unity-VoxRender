@@ -302,13 +302,21 @@ float3 SamplePixel(float2 samplePos, float2 jitter, float2 imageSize, inout uint
 
     // 萤火虫抑制：仅对命中几何体的路径钳制，纯天空射线不钳制
     // RR 模式放宽阈值：网络按原始重尾信号训练，过强钳制偏离训练分布
+    //
+    // ⚠ 软膝公式必须是 **2t - t²/lum**，不能是 t - t²/lum：
+    //   t - t²/lum 在 lum=t 处右极限 = t - t = 0，与左极限 t 差一个 t，
+    //   形成一个巨大的不连续 —— 凡是亮度刚好达到阈值的像素会被直接压成纯黑，
+    //   表现为强光源周围的一圈暗环/黑心。补上丢失的 t 后：
+    //     lum = t   → t      （与左支连续）
+    //     lum = 2t  → 1.5t
+    //     lum → ∞   → 2t     （单调递增、有界，与原意图一致）
     const float ffThreshold = (g_Flags.x > 0.5f) ? 40.0f : FIREFLY_THRESHOLD;
     if (!hitSky)
     {
         float lum = dot(result, float3(0.2126, 0.7152, 0.0722));
         float fireflyMask = step(ffThreshold, lum);
         float clampedLum = lum * (1.0 - fireflyMask)
-                         + (ffThreshold - ffThreshold * ffThreshold / (lum + 1e-6)) * fireflyMask;
+                         + (2.0f * ffThreshold - ffThreshold * ffThreshold / (lum + 1e-6)) * fireflyMask;
         result *= clampedLum / max(lum, 1e-6);
     }
 

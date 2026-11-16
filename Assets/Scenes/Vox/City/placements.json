@@ -1,0 +1,1948 @@
+{
+  "scene": {
+    "name": "city_all",
+    "units": "meter",
+    "voxel_size_m": 0.0625,
+    "design_voxel_m": 0.25,
+    "vox_world": {
+      "axes": "X=东, Y=北, Z=上（右手系）",
+      "origin": "路口中心，路面顶面 z=0",
+      "road_top_z_m": 0.0,
+      "sidewalk_top_z_m": 0.25
+    },
+    "unity_mapping": {
+      "position": "unity = (vox.x, vox.z, -vox.y) * (voxel_size_m)",
+      "rotation": "Quaternion.Euler(0, rotation_y_deg, 0)",
+      "scale": "voxel_size_m if imported grid uses 1 unit = 1 voxel, else 1",
+      "pivot": "包围盒 XY 中心 + 底面"
+    },
+    "bbox_m": [
+      62.0,
+      62.0,
+      54.5
+    ],
+    "bbox_fine": [
+      992,
+      992,
+      872
+    ],
+    "bbox_min_m": [
+      -31.0,
+      -31.0,
+      -0.5
+    ],
+    "bbox_max_m": [
+      31.0,
+      31.0,
+      54.0
+    ],
+    "parts": 15,
+    "instances": 36
+  },
+  "parts": {
+    "road_cross": {
+      "file": "road_cross.vox",
+      "category": "ROAD",
+      "size_fine": [
+        992,
+        992,
+        8
+      ],
+      "size_m": [
+        62.0,
+        62.0,
+        0.5
+      ],
+      "voxel_scale": 4,
+      "chunks": 12,
+      "voxels": 3153920,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "十字路口路面：双向四车道 + 斑马线 + 停止线 + 导向箭头，顶面 z=0"
+    },
+    "sidewalk_quarter": {
+      "file": "sidewalk_quarter.vox",
+      "category": "SIDEWALK",
+      "size_fine": [
+        384,
+        384,
+        8
+      ],
+      "size_m": [
+        24.0,
+        24.0,
+        0.5
+      ],
+      "voxel_scale": 4,
+      "chunks": 3,
+      "voxels": 350464,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "人行道四分之一块：路缘石 + 铺装 + 树池，顶面 z=0.25 m"
+    },
+    "plot_quarter": {
+      "file": "plot_quarter.vox",
+      "category": "PLOT",
+      "size_fine": [
+        320,
+        320,
+        8
+      ],
+      "size_m": [
+        20.0,
+        20.0,
+        0.5
+      ],
+      "voxel_scale": 4,
+      "chunks": 4,
+      "voxels": 819200,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "建筑地块四分之一块：20 m × 20 m 用地基底，顶面 z=0.25 m"
+    },
+    "tower_a": {
+      "file": "tower_a.vox",
+      "category": "BUILDINGS_HIGH",
+      "size_fine": [
+        288,
+        288,
+        860
+      ],
+      "size_m": [
+        18.0,
+        18.0,
+        53.75
+      ],
+      "voxel_scale": 4,
+      "chunks": 16,
+      "voxels": 7847488,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "高层办公楼 A：18 × 18 m，53.75 m 高，纯外壳（无内部）"
+    },
+    "tower_b": {
+      "file": "tower_b.vox",
+      "category": "BUILDINGS_HIGH",
+      "size_fine": [
+        256,
+        256,
+        696
+      ],
+      "size_m": [
+        16.0,
+        16.0,
+        43.5
+      ],
+      "voxel_scale": 4,
+      "chunks": 3,
+      "voxels": 4770304,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "高层办公楼 B：16 × 16 m，43.5 m 高，纯外壳（无内部）"
+    },
+    "tower_c": {
+      "file": "tower_c.vox",
+      "category": "BUILDINGS_HIGH",
+      "size_fine": [
+        288,
+        144,
+        576
+      ],
+      "size_m": [
+        18.0,
+        9.0,
+        36.0
+      ],
+      "voxel_scale": 4,
+      "chunks": 5,
+      "voxels": 3741696,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "高层办公楼 C：18 × 9 m，36 m 高，纯外壳（无内部）"
+    },
+    "lowrise_a": {
+      "file": "lowrise_a.vox",
+      "category": "BUILDINGS_LOW",
+      "size_fine": [
+        256,
+        256,
+        232
+      ],
+      "size_m": [
+        16.0,
+        16.0,
+        14.5
+      ],
+      "voxel_scale": 4,
+      "chunks": 1,
+      "voxels": 2715456,
+      "emissive_colors": [
+        "lamp_room"
+      ],
+      "orientation": "",
+      "description": "4 层内部建模楼：商铺 / 办公 / 住宅，11 盏体素灯，门窗可通视"
+    },
+    "lowrise_b": {
+      "file": "lowrise_b.vox",
+      "category": "BUILDINGS_LOW",
+      "size_fine": [
+        160,
+        176,
+        180
+      ],
+      "size_m": [
+        10.0,
+        11.0,
+        11.25
+      ],
+      "voxel_scale": 4,
+      "chunks": 1,
+      "voxels": 1107008,
+      "emissive_colors": [
+        "lamp_room"
+      ],
+      "orientation": "",
+      "description": "3 层内部建模楼：住宅，8 盏体素灯，门窗可通视"
+    },
+    "car_sedan_red": {
+      "file": "car_sedan_red.vox",
+      "category": "VEHICLES",
+      "size_fine": [
+        72,
+        28,
+        24
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.5
+      ],
+      "voxel_scale": 1,
+      "chunks": 1,
+      "voxels": 14606,
+      "emissive_colors": [
+        "lamp_head",
+        "light_red"
+      ],
+      "orientation": "车头朝本地 +X，车尾在 X=0 一侧",
+      "description": "红色轿车：精细体素（6.25 cm），含座椅/仪表台/方向盘，前后灯为体素光"
+    },
+    "car_taxi": {
+      "file": "car_taxi.vox",
+      "category": "VEHICLES",
+      "size_fine": [
+        72,
+        28,
+        26
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.625
+      ],
+      "voxel_scale": 1,
+      "chunks": 1,
+      "voxels": 14702,
+      "emissive_colors": [
+        "lamp_head",
+        "light_red"
+      ],
+      "orientation": "车头朝本地 +X，车尾在 X=0 一侧",
+      "description": "黄色出租车：同上，车顶有顶灯"
+    },
+    "car_white_van": {
+      "file": "car_white_van.vox",
+      "category": "VEHICLES",
+      "size_fine": [
+        72,
+        28,
+        27
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.6875
+      ],
+      "voxel_scale": 1,
+      "chunks": 1,
+      "voxels": 19042,
+      "emissive_colors": [
+        "lamp_head",
+        "light_red"
+      ],
+      "orientation": "车头朝本地 +X，车尾在 X=0 一侧",
+      "description": "白色厢式货车：同上，车厢更高"
+    },
+    "traffic_light_go": {
+      "file": "traffic_light_go.vox",
+      "category": "TRAFFIC",
+      "size_fine": [
+        72,
+        20,
+        96
+      ],
+      "size_m": [
+        4.5,
+        1.25,
+        6.0
+      ],
+      "voxel_scale": 4,
+      "chunks": 1,
+      "voxels": 20992,
+      "emissive_colors": [
+        "light_green",
+        "light_red"
+      ],
+      "orientation": "立柱根部在本地 (0..4, 0..4)，悬臂沿 +X 伸出，灯面朝 -Y",
+      "description": "信号灯（车行绿灯 + 行人红灯），悬臂式"
+    },
+    "traffic_light_stop": {
+      "file": "traffic_light_stop.vox",
+      "category": "TRAFFIC",
+      "size_fine": [
+        72,
+        20,
+        96
+      ],
+      "size_m": [
+        4.5,
+        1.25,
+        6.0
+      ],
+      "voxel_scale": 4,
+      "chunks": 1,
+      "voxels": 20992,
+      "emissive_colors": [
+        "light_green",
+        "light_red"
+      ],
+      "orientation": "立柱根部在本地 (0..4, 0..4)，悬臂沿 +X 伸出，灯面朝 -Y",
+      "description": "信号灯（车行红灯 + 行人绿灯），悬臂式"
+    },
+    "street_lamp": {
+      "file": "street_lamp.vox",
+      "category": "PROPS",
+      "size_fine": [
+        40,
+        16,
+        72
+      ],
+      "size_m": [
+        2.5,
+        1.0,
+        4.5
+      ],
+      "voxel_scale": 4,
+      "chunks": 1,
+      "voxels": 7424,
+      "emissive_colors": [
+        "lamp_head"
+      ],
+      "orientation": "基座在本地 (0..4, 0..4)，悬臂沿 +X 伸出，灯头朝下",
+      "description": "路灯：4.5 m 高，悬臂式，灯罩为体素光"
+    },
+    "tree": {
+      "file": "tree.vox",
+      "category": "PROPS",
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "voxel_scale": 4,
+      "chunks": 1,
+      "voxels": 71168,
+      "emissive_colors": [],
+      "orientation": "",
+      "description": "行道树：树干 + 方块树冠，4.75 m 高"
+    }
+  },
+  "placements": [
+    {
+      "index": 1,
+      "part": "road_cross",
+      "category": "ROAD",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        992,
+        992,
+        8
+      ],
+      "size_m": [
+        62.0,
+        62.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        -496,
+        -496,
+        -8
+      ],
+      "vox_min_m": [
+        -31.0,
+        -31.0,
+        -0.5
+      ],
+      "vox_center_m": [
+        0.0,
+        0.0,
+        -0.25
+      ],
+      "vox_bottom_m": -0.5,
+      "unity_position": [
+        0.0,
+        -0.5,
+        0.0
+      ],
+      "unity_min_corner": [
+        -31.0,
+        -0.5,
+        -31.0
+      ]
+    },
+    {
+      "index": 2,
+      "part": "sidewalk_quarter",
+      "category": "SIDEWALK",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        384,
+        384,
+        8
+      ],
+      "size_m": [
+        24.0,
+        24.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        112,
+        112,
+        -4
+      ],
+      "vox_min_m": [
+        7.0,
+        7.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        19.0,
+        19.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        19.0,
+        -0.25,
+        -19.0
+      ],
+      "unity_min_corner": [
+        7.0,
+        -0.25,
+        -31.0
+      ]
+    },
+    {
+      "index": 3,
+      "part": "sidewalk_quarter",
+      "category": "SIDEWALK",
+      "rotation_y_deg": 90,
+      "size_fine": [
+        384,
+        384,
+        8
+      ],
+      "size_m": [
+        24.0,
+        24.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        -496,
+        112,
+        -4
+      ],
+      "vox_min_m": [
+        -31.0,
+        7.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        -19.0,
+        19.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        -19.0,
+        -0.25,
+        -19.0
+      ],
+      "unity_min_corner": [
+        -31.0,
+        -0.25,
+        -31.0
+      ]
+    },
+    {
+      "index": 4,
+      "part": "sidewalk_quarter",
+      "category": "SIDEWALK",
+      "rotation_y_deg": 180,
+      "size_fine": [
+        384,
+        384,
+        8
+      ],
+      "size_m": [
+        24.0,
+        24.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        -496,
+        -496,
+        -4
+      ],
+      "vox_min_m": [
+        -31.0,
+        -31.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        -19.0,
+        -19.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        -19.0,
+        -0.25,
+        19.0
+      ],
+      "unity_min_corner": [
+        -31.0,
+        -0.25,
+        7.0
+      ]
+    },
+    {
+      "index": 5,
+      "part": "sidewalk_quarter",
+      "category": "SIDEWALK",
+      "rotation_y_deg": 270,
+      "size_fine": [
+        384,
+        384,
+        8
+      ],
+      "size_m": [
+        24.0,
+        24.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        112,
+        -496,
+        -4
+      ],
+      "vox_min_m": [
+        7.0,
+        -31.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        19.0,
+        -19.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        19.0,
+        -0.25,
+        19.0
+      ],
+      "unity_min_corner": [
+        7.0,
+        -0.25,
+        7.0
+      ]
+    },
+    {
+      "index": 6,
+      "part": "plot_quarter",
+      "category": "PLOT",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        320,
+        320,
+        8
+      ],
+      "size_m": [
+        20.0,
+        20.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        176,
+        176,
+        -4
+      ],
+      "vox_min_m": [
+        11.0,
+        11.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        21.0,
+        21.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        21.0,
+        -0.25,
+        -21.0
+      ],
+      "unity_min_corner": [
+        11.0,
+        -0.25,
+        -31.0
+      ]
+    },
+    {
+      "index": 7,
+      "part": "plot_quarter",
+      "category": "PLOT",
+      "rotation_y_deg": 90,
+      "size_fine": [
+        320,
+        320,
+        8
+      ],
+      "size_m": [
+        20.0,
+        20.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        -496,
+        176,
+        -4
+      ],
+      "vox_min_m": [
+        -31.0,
+        11.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        -21.0,
+        21.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        -21.0,
+        -0.25,
+        -21.0
+      ],
+      "unity_min_corner": [
+        -31.0,
+        -0.25,
+        -31.0
+      ]
+    },
+    {
+      "index": 8,
+      "part": "plot_quarter",
+      "category": "PLOT",
+      "rotation_y_deg": 180,
+      "size_fine": [
+        320,
+        320,
+        8
+      ],
+      "size_m": [
+        20.0,
+        20.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        -496,
+        -496,
+        -4
+      ],
+      "vox_min_m": [
+        -31.0,
+        -31.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        -21.0,
+        -21.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        -21.0,
+        -0.25,
+        21.0
+      ],
+      "unity_min_corner": [
+        -31.0,
+        -0.25,
+        11.0
+      ]
+    },
+    {
+      "index": 9,
+      "part": "plot_quarter",
+      "category": "PLOT",
+      "rotation_y_deg": 270,
+      "size_fine": [
+        320,
+        320,
+        8
+      ],
+      "size_m": [
+        20.0,
+        20.0,
+        0.5
+      ],
+      "vox_min_fine": [
+        176,
+        -496,
+        -4
+      ],
+      "vox_min_m": [
+        11.0,
+        -31.0,
+        -0.25
+      ],
+      "vox_center_m": [
+        21.0,
+        -21.0,
+        0.0
+      ],
+      "vox_bottom_m": -0.25,
+      "unity_position": [
+        21.0,
+        -0.25,
+        21.0
+      ],
+      "unity_min_corner": [
+        11.0,
+        -0.25,
+        11.0
+      ]
+    },
+    {
+      "index": 10,
+      "part": "tower_a",
+      "category": "BUILDINGS_HIGH",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        288,
+        288,
+        860
+      ],
+      "size_m": [
+        18.0,
+        18.0,
+        53.75
+      ],
+      "vox_min_fine": [
+        -480,
+        192,
+        4
+      ],
+      "vox_min_m": [
+        -30.0,
+        12.0,
+        0.25
+      ],
+      "vox_center_m": [
+        -21.0,
+        21.0,
+        27.125
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -21.0,
+        0.25,
+        -21.0
+      ],
+      "unity_min_corner": [
+        -30.0,
+        0.25,
+        -30.0
+      ]
+    },
+    {
+      "index": 11,
+      "part": "tower_b",
+      "category": "BUILDINGS_HIGH",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        256,
+        256,
+        696
+      ],
+      "size_m": [
+        16.0,
+        16.0,
+        43.5
+      ],
+      "vox_min_fine": [
+        192,
+        192,
+        4
+      ],
+      "vox_min_m": [
+        12.0,
+        12.0,
+        0.25
+      ],
+      "vox_center_m": [
+        20.0,
+        20.0,
+        22.0
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        20.0,
+        0.25,
+        -20.0
+      ],
+      "unity_min_corner": [
+        12.0,
+        0.25,
+        -28.0
+      ]
+    },
+    {
+      "index": 12,
+      "part": "tower_c",
+      "category": "BUILDINGS_HIGH",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        288,
+        144,
+        576
+      ],
+      "size_m": [
+        18.0,
+        9.0,
+        36.0
+      ],
+      "vox_min_fine": [
+        192,
+        -496,
+        4
+      ],
+      "vox_min_m": [
+        12.0,
+        -31.0,
+        0.25
+      ],
+      "vox_center_m": [
+        21.0,
+        -26.5,
+        18.25
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        21.0,
+        0.25,
+        26.5
+      ],
+      "unity_min_corner": [
+        12.0,
+        0.25,
+        22.0
+      ]
+    },
+    {
+      "index": 13,
+      "part": "lowrise_a",
+      "category": "BUILDINGS_LOW",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        256,
+        256,
+        232
+      ],
+      "size_m": [
+        16.0,
+        16.0,
+        14.5
+      ],
+      "vox_min_fine": [
+        -496,
+        -496,
+        4
+      ],
+      "vox_min_m": [
+        -31.0,
+        -31.0,
+        0.25
+      ],
+      "vox_center_m": [
+        -23.0,
+        -23.0,
+        7.5
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -23.0,
+        0.25,
+        23.0
+      ],
+      "unity_min_corner": [
+        -31.0,
+        0.25,
+        15.0
+      ]
+    },
+    {
+      "index": 14,
+      "part": "lowrise_b",
+      "category": "BUILDINGS_LOW",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        160,
+        176,
+        180
+      ],
+      "size_m": [
+        10.0,
+        11.0,
+        11.25
+      ],
+      "vox_min_fine": [
+        192,
+        -336,
+        4
+      ],
+      "vox_min_m": [
+        12.0,
+        -21.0,
+        0.25
+      ],
+      "vox_center_m": [
+        17.0,
+        -15.5,
+        5.875
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        17.0,
+        0.25,
+        15.5
+      ],
+      "unity_min_corner": [
+        12.0,
+        0.25,
+        10.0
+      ]
+    },
+    {
+      "index": 15,
+      "part": "car_sedan_red",
+      "category": "VEHICLES",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        72,
+        28,
+        24
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.5
+      ],
+      "vox_min_fine": [
+        -484,
+        16,
+        0
+      ],
+      "vox_min_m": [
+        -30.25,
+        1.0,
+        0.0
+      ],
+      "vox_center_m": [
+        -28.0,
+        1.875,
+        0.75
+      ],
+      "vox_bottom_m": 0.0,
+      "unity_position": [
+        -28.0,
+        0.0,
+        -1.875
+      ],
+      "unity_min_corner": [
+        -30.25,
+        0.0,
+        -2.75
+      ]
+    },
+    {
+      "index": 16,
+      "part": "car_taxi",
+      "category": "VEHICLES",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        72,
+        28,
+        26
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.625
+      ],
+      "vox_min_fine": [
+        -308,
+        16,
+        0
+      ],
+      "vox_min_m": [
+        -19.25,
+        1.0,
+        0.0
+      ],
+      "vox_center_m": [
+        -17.0,
+        1.875,
+        0.8125
+      ],
+      "vox_bottom_m": 0.0,
+      "unity_position": [
+        -17.0,
+        0.0,
+        -1.875
+      ],
+      "unity_min_corner": [
+        -19.25,
+        0.0,
+        -2.75
+      ]
+    },
+    {
+      "index": 17,
+      "part": "car_white_van",
+      "category": "VEHICLES",
+      "rotation_y_deg": 180,
+      "size_fine": [
+        72,
+        28,
+        27
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.6875
+      ],
+      "vox_min_fine": [
+        412,
+        72,
+        0
+      ],
+      "vox_min_m": [
+        25.75,
+        4.5,
+        0.0
+      ],
+      "vox_center_m": [
+        28.0,
+        5.375,
+        0.8438
+      ],
+      "vox_bottom_m": 0.0,
+      "unity_position": [
+        28.0,
+        0.0,
+        -5.375
+      ],
+      "unity_min_corner": [
+        25.75,
+        0.0,
+        -6.25
+      ]
+    },
+    {
+      "index": 18,
+      "part": "car_sedan_red",
+      "category": "VEHICLES",
+      "rotation_y_deg": 180,
+      "size_fine": [
+        72,
+        28,
+        24
+      ],
+      "size_m": [
+        4.5,
+        1.75,
+        1.5
+      ],
+      "vox_min_fine": [
+        236,
+        72,
+        0
+      ],
+      "vox_min_m": [
+        14.75,
+        4.5,
+        0.0
+      ],
+      "vox_center_m": [
+        17.0,
+        5.375,
+        0.75
+      ],
+      "vox_bottom_m": 0.0,
+      "unity_position": [
+        17.0,
+        0.0,
+        -5.375
+      ],
+      "unity_min_corner": [
+        14.75,
+        0.0,
+        -6.25
+      ]
+    },
+    {
+      "index": 19,
+      "part": "car_taxi",
+      "category": "VEHICLES",
+      "rotation_y_deg": 90,
+      "size_fine": [
+        28,
+        72,
+        26
+      ],
+      "size_m": [
+        1.75,
+        4.5,
+        1.625
+      ],
+      "vox_min_fine": [
+        16,
+        -420,
+        0
+      ],
+      "vox_min_m": [
+        1.0,
+        -26.25,
+        0.0
+      ],
+      "vox_center_m": [
+        1.875,
+        -24.0,
+        0.8125
+      ],
+      "vox_bottom_m": 0.0,
+      "unity_position": [
+        1.875,
+        0.0,
+        24.0
+      ],
+      "unity_min_corner": [
+        1.0,
+        0.0,
+        21.75
+      ]
+    },
+    {
+      "index": 20,
+      "part": "car_white_van",
+      "category": "VEHICLES",
+      "rotation_y_deg": 270,
+      "size_fine": [
+        28,
+        72,
+        27
+      ],
+      "size_m": [
+        1.75,
+        4.5,
+        1.6875
+      ],
+      "vox_min_fine": [
+        -96,
+        348,
+        0
+      ],
+      "vox_min_m": [
+        -6.0,
+        21.75,
+        0.0
+      ],
+      "vox_center_m": [
+        -5.125,
+        24.0,
+        0.8438
+      ],
+      "vox_bottom_m": 0.0,
+      "unity_position": [
+        -5.125,
+        0.0,
+        -24.0
+      ],
+      "unity_min_corner": [
+        -6.0,
+        0.0,
+        -26.25
+      ]
+    },
+    {
+      "index": 21,
+      "part": "traffic_light_stop",
+      "category": "TRAFFIC",
+      "rotation_y_deg": 180,
+      "size_fine": [
+        72,
+        20,
+        96
+      ],
+      "size_m": [
+        4.5,
+        1.25,
+        6.0
+      ],
+      "vox_min_fine": [
+        112,
+        140,
+        4
+      ],
+      "vox_min_m": [
+        7.0,
+        8.75,
+        0.25
+      ],
+      "vox_center_m": [
+        9.25,
+        9.375,
+        3.25
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        9.25,
+        0.25,
+        -9.375
+      ],
+      "unity_min_corner": [
+        7.0,
+        0.25,
+        -10.0
+      ]
+    },
+    {
+      "index": 22,
+      "part": "traffic_light_go",
+      "category": "TRAFFIC",
+      "rotation_y_deg": 90,
+      "size_fine": [
+        20,
+        72,
+        96
+      ],
+      "size_m": [
+        1.25,
+        4.5,
+        6.0
+      ],
+      "vox_min_fine": [
+        -156,
+        112,
+        4
+      ],
+      "vox_min_m": [
+        -9.75,
+        7.0,
+        0.25
+      ],
+      "vox_center_m": [
+        -9.125,
+        9.25,
+        3.25
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -9.125,
+        0.25,
+        -9.25
+      ],
+      "unity_min_corner": [
+        -9.75,
+        0.25,
+        -11.5
+      ]
+    },
+    {
+      "index": 23,
+      "part": "traffic_light_go",
+      "category": "TRAFFIC",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        72,
+        20,
+        96
+      ],
+      "size_m": [
+        4.5,
+        1.25,
+        6.0
+      ],
+      "vox_min_fine": [
+        -184,
+        -156,
+        4
+      ],
+      "vox_min_m": [
+        -11.5,
+        -9.75,
+        0.25
+      ],
+      "vox_center_m": [
+        -9.25,
+        -9.125,
+        3.25
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -9.25,
+        0.25,
+        9.125
+      ],
+      "unity_min_corner": [
+        -11.5,
+        0.25,
+        8.5
+      ]
+    },
+    {
+      "index": 24,
+      "part": "traffic_light_stop",
+      "category": "TRAFFIC",
+      "rotation_y_deg": 270,
+      "size_fine": [
+        20,
+        72,
+        96
+      ],
+      "size_m": [
+        1.25,
+        4.5,
+        6.0
+      ],
+      "vox_min_fine": [
+        140,
+        -184,
+        4
+      ],
+      "vox_min_m": [
+        8.75,
+        -11.5,
+        0.25
+      ],
+      "vox_center_m": [
+        9.375,
+        -9.25,
+        3.25
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        9.375,
+        0.25,
+        9.25
+      ],
+      "unity_min_corner": [
+        8.75,
+        0.25,
+        7.0
+      ]
+    },
+    {
+      "index": 25,
+      "part": "street_lamp",
+      "category": "PROPS",
+      "rotation_y_deg": 270,
+      "size_fine": [
+        16,
+        40,
+        72
+      ],
+      "size_m": [
+        1.0,
+        2.5,
+        4.5
+      ],
+      "vox_min_fine": [
+        232,
+        108,
+        4
+      ],
+      "vox_min_m": [
+        14.5,
+        6.75,
+        0.25
+      ],
+      "vox_center_m": [
+        15.0,
+        8.0,
+        2.5
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        15.0,
+        0.25,
+        -8.0
+      ],
+      "unity_min_corner": [
+        14.5,
+        0.25,
+        -9.25
+      ]
+    },
+    {
+      "index": 26,
+      "part": "street_lamp",
+      "category": "PROPS",
+      "rotation_y_deg": 270,
+      "size_fine": [
+        16,
+        40,
+        72
+      ],
+      "size_m": [
+        1.0,
+        2.5,
+        4.5
+      ],
+      "vox_min_fine": [
+        -248,
+        108,
+        4
+      ],
+      "vox_min_m": [
+        -15.5,
+        6.75,
+        0.25
+      ],
+      "vox_center_m": [
+        -15.0,
+        8.0,
+        2.5
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -15.0,
+        0.25,
+        -8.0
+      ],
+      "unity_min_corner": [
+        -15.5,
+        0.25,
+        -9.25
+      ]
+    },
+    {
+      "index": 27,
+      "part": "street_lamp",
+      "category": "PROPS",
+      "rotation_y_deg": 90,
+      "size_fine": [
+        16,
+        40,
+        72
+      ],
+      "size_m": [
+        1.0,
+        2.5,
+        4.5
+      ],
+      "vox_min_fine": [
+        -248,
+        -148,
+        4
+      ],
+      "vox_min_m": [
+        -15.5,
+        -9.25,
+        0.25
+      ],
+      "vox_center_m": [
+        -15.0,
+        -8.0,
+        2.5
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -15.0,
+        0.25,
+        8.0
+      ],
+      "unity_min_corner": [
+        -15.5,
+        0.25,
+        6.75
+      ]
+    },
+    {
+      "index": 28,
+      "part": "street_lamp",
+      "category": "PROPS",
+      "rotation_y_deg": 90,
+      "size_fine": [
+        16,
+        40,
+        72
+      ],
+      "size_m": [
+        1.0,
+        2.5,
+        4.5
+      ],
+      "vox_min_fine": [
+        232,
+        -148,
+        4
+      ],
+      "vox_min_m": [
+        14.5,
+        -9.25,
+        0.25
+      ],
+      "vox_center_m": [
+        15.0,
+        -8.0,
+        2.5
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        15.0,
+        0.25,
+        8.0
+      ],
+      "unity_min_corner": [
+        14.5,
+        0.25,
+        6.75
+      ]
+    },
+    {
+      "index": 29,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        180,
+        124,
+        4
+      ],
+      "vox_min_m": [
+        11.25,
+        7.75,
+        0.25
+      ],
+      "vox_center_m": [
+        12.75,
+        9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        12.75,
+        0.25,
+        -9.25
+      ],
+      "unity_min_corner": [
+        11.25,
+        0.25,
+        -10.75
+      ]
+    },
+    {
+      "index": 30,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        276,
+        124,
+        4
+      ],
+      "vox_min_m": [
+        17.25,
+        7.75,
+        0.25
+      ],
+      "vox_center_m": [
+        18.75,
+        9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        18.75,
+        0.25,
+        -9.25
+      ],
+      "unity_min_corner": [
+        17.25,
+        0.25,
+        -10.75
+      ]
+    },
+    {
+      "index": 31,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        -228,
+        124,
+        4
+      ],
+      "vox_min_m": [
+        -14.25,
+        7.75,
+        0.25
+      ],
+      "vox_center_m": [
+        -12.75,
+        9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -12.75,
+        0.25,
+        -9.25
+      ],
+      "unity_min_corner": [
+        -14.25,
+        0.25,
+        -10.75
+      ]
+    },
+    {
+      "index": 32,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        -324,
+        124,
+        4
+      ],
+      "vox_min_m": [
+        -20.25,
+        7.75,
+        0.25
+      ],
+      "vox_center_m": [
+        -18.75,
+        9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -18.75,
+        0.25,
+        -9.25
+      ],
+      "unity_min_corner": [
+        -20.25,
+        0.25,
+        -10.75
+      ]
+    },
+    {
+      "index": 33,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        -228,
+        -172,
+        4
+      ],
+      "vox_min_m": [
+        -14.25,
+        -10.75,
+        0.25
+      ],
+      "vox_center_m": [
+        -12.75,
+        -9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -12.75,
+        0.25,
+        9.25
+      ],
+      "unity_min_corner": [
+        -14.25,
+        0.25,
+        7.75
+      ]
+    },
+    {
+      "index": 34,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        -324,
+        -172,
+        4
+      ],
+      "vox_min_m": [
+        -20.25,
+        -10.75,
+        0.25
+      ],
+      "vox_center_m": [
+        -18.75,
+        -9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        -18.75,
+        0.25,
+        9.25
+      ],
+      "unity_min_corner": [
+        -20.25,
+        0.25,
+        7.75
+      ]
+    },
+    {
+      "index": 35,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        180,
+        -172,
+        4
+      ],
+      "vox_min_m": [
+        11.25,
+        -10.75,
+        0.25
+      ],
+      "vox_center_m": [
+        12.75,
+        -9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        12.75,
+        0.25,
+        9.25
+      ],
+      "unity_min_corner": [
+        11.25,
+        0.25,
+        7.75
+      ]
+    },
+    {
+      "index": 36,
+      "part": "tree",
+      "category": "PROPS",
+      "rotation_y_deg": 0,
+      "size_fine": [
+        48,
+        48,
+        76
+      ],
+      "size_m": [
+        3.0,
+        3.0,
+        4.75
+      ],
+      "vox_min_fine": [
+        276,
+        -172,
+        4
+      ],
+      "vox_min_m": [
+        17.25,
+        -10.75,
+        0.25
+      ],
+      "vox_center_m": [
+        18.75,
+        -9.25,
+        2.625
+      ],
+      "vox_bottom_m": 0.25,
+      "unity_position": [
+        18.75,
+        0.25,
+        9.25
+      ],
+      "unity_min_corner": [
+        17.25,
+        0.25,
+        7.75
+      ]
+    }
+  ],
+  "palette": {
+    "appliance": "#DCDCD6",
+    "asphalt": "#3B3F45",
+    "asphalt_edge": "#33373C",
+    "car_blue": "#3A5C82",
+    "car_red": "#B5403A",
+    "car_white": "#E4E4DE",
+    "car_yellow": "#E2A93C",
+    "curb": "#B4B0A6",
+    "fabric": "#5E768F",
+    "floor_tile": "#D3CFC5",
+    "floor_wood": "#8B6A49",
+    "foliage_dark": "#3D6B3E",
+    "foliage_light": "#5C8A4E",
+    "furniture": "#7B5B45",
+    "glass_dark": "#2C3E4C",
+    "glass_light": "#567C93",
+    "lamp_head": "#FFF3D6",
+    "lamp_room": "#FFD8A0",
+    "light_green": "#3FAE6B",
+    "light_off": "#45484D",
+    "light_red": "#D4443A",
+    "line_white": "#E9E9E2",
+    "line_yellow": "#E3B93C",
+    "metal_dark": "#33373D",
+    "plot_pave": "#9C988E",
+    "pole_dark": "#2C2F34",
+    "roof_gray": "#8A8880",
+    "sidewalk": "#C6C2B7",
+    "sidewalk_dark": "#ADA89D",
+    "sign_blue": "#2C5C8F",
+    "tactile": "#D8C05A",
+    "tire": "#1E1E20",
+    "trim_white": "#EDEAE2",
+    "wall_cream": "#D9D2C2",
+    "wall_dark": "#6E6A62",
+    "wall_gray": "#A9A79F",
+    "wall_inner": "#E8E4DA",
+    "wall_red": "#9A4B3F",
+    "wall_teal": "#3E6F73",
+    "wood_trunk": "#5C4433"
+  },
+  "emissive": {
+    "light_red": {
+      "hex": "#D4443A",
+      "flux": 0.9,
+      "blender_strength": 6.0
+    },
+    "light_amber": {
+      "hex": "#E9BE45",
+      "flux": 0.9,
+      "blender_strength": 6.0
+    },
+    "light_green": {
+      "hex": "#3FAE6B",
+      "flux": 0.9,
+      "blender_strength": 6.0
+    },
+    "lamp_head": {
+      "hex": "#FFF3D6",
+      "flux": 0.85,
+      "blender_strength": 12.0
+    },
+    "lamp_room": {
+      "hex": "#FFD8A0",
+      "flux": 0.7,
+      "blender_strength": 8.0
+    }
+  }
+}

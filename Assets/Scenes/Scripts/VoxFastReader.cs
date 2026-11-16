@@ -718,7 +718,6 @@ public static class VoxFastReader
         int px = parentOffset.x + chunkOffset.x;
         int py = parentOffset.y + chunkOffset.y;
         int pz = parentOffset.z + chunkOffset.z;
-        int halfX = sx >> 1, halfY = sz >> 1, halfZ = sy >> 1; // 注意 Vox→Unity 的 Y/Z 交换
 
         for (int i = 0; i < count; i++)
         {
@@ -733,15 +732,20 @@ public static class VoxFastReader
             int wx, wy, wz;
             if (identity)
             {
-                // 无旋转快速路径：RoundToInt(v - size*0.5) 的整数等价形式
-                wx = px + (ix - halfX);
-                wy = py + (iz - halfY);
-                wz = pz + (iy - halfZ);
+                // _t 是模型的**最小角**（不是中心）：局部索引直接加上去即可。
+                // 若按中心处理（再减 size/2），每个块会被按自己的尺寸推偏，
+                // 薄板（马路 size.z=4）只偏 2 格、楼体（size.z=236/256）偏 118~128 格，
+                // 结果就是楼体插到马路下方、上层楼体掉下去留下竖直空洞。
+                wx = px + ix;
+                wy = py + iz;
+                wz = pz + iy;
             }
             else
             {
+                // 旋转仍绕模型自身中心，但最小角落在 chunkOffset 上：
+                // world = t + 半个尺寸 + R * (local - 半个尺寸)
                 var localOffset = new Vector3(ix - sx * 0.5f, iz - sz * 0.5f, iy - sy * 0.5f);
-                Vector3 worldOffset = rot * localOffset;
+                Vector3 worldOffset = rot * localOffset + new Vector3(sx * 0.5f, sz * 0.5f, sy * 0.5f);
                 wx = px + RoundToInt(worldOffset.x);
                 wy = py + RoundToInt(worldOffset.y);
                 wz = pz + RoundToInt(worldOffset.z);

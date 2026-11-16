@@ -26,7 +26,7 @@ RenderSettings:
   m_AmbientIntensity: 1
   m_AmbientMode: 0
   m_SubtractiveShadowColor: {r: 0.42, g: 0.478, b: 0.627, a: 1}
-  m_SkyboxMaterial: {fileID: 2100000, guid: e74aa098d42e6fd458b5226995b9686b, type: 2}
+  m_SkyboxMaterial: {fileID: 2100000, guid: 27c47009aa121994a87b0b15568b735b, type: 2}
   m_HaloStrength: 0.5
   m_FlareStrength: 1
   m_FlareFadeSpeed: 3
@@ -138,7 +138,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &629151430
 Transform:
   m_ObjectHideFlags: 0
@@ -167,6 +167,9 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   voxFilePath: Assets/Scenes/Vox/room.vox
+  localPosition: {x: 0, y: 0, z: 0}
+  localEuler90: {x: 0, y: 0, z: 0}
+  active: 1
   voxelScale: 1
   loadOnStart: 1
   handle: -1
@@ -198,7 +201,7 @@ Light:
   serializedVersion: 10
   m_Type: 1
   m_Shape: 0
-  m_Color: {r: 1, g: 1, b: 1, a: 1}
+  m_Color: {r: 0.031446517, g: 0.030358743, b: 0.030358743, a: 1}
   m_Intensity: 1
   m_Range: 10
   m_SpotAngle: 30
@@ -278,6 +281,8 @@ GameObject:
   - component: {fileID: 963194229}
   - component: {fileID: 963194230}
   - component: {fileID: 963194231}
+  - component: {fileID: 963194233}
+  - component: {fileID: 963194232}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -371,8 +376,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 32abb53eab4f04d42944f04f09f3689e, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  moveSpeed: 100
-  sprintMultiplier: 2
+  moveSpeed: 50
+  sprintMultiplier: 3
   mouseSensitivity: 2
   requireRightClick: 1
 --- !u!114 &963194230
@@ -393,11 +398,11 @@ MonoBehaviour:
   svoLighting: {fileID: 7200000, guid: b83a0f5624ebe83489b10b56e20acf95, type: 3}
   svoPathTracing: {fileID: 7200000, guid: 408e275a38cb6894c88c9ebaf9b44fe1, type: 3}
   maxBounceDepth: 3
-  pathTracingBackend: 0
+  pathTracingBackend: 1
   suppressUnitySceneRender: 1
   enableDLSS: 1
   dlssMode: 1
-  dlssQuality: 3
+  dlssQuality: 5
 --- !u!114 &963194231
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -416,6 +421,179 @@ MonoBehaviour:
   verboseLogging: 1
   enableDragBrush: 1
   dragSampleStepPixels: 4
+--- !u!45 &963194232
+Skybox:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 963194225}
+  m_Enabled: 1
+  m_CustomSkybox: {fileID: 0}
+--- !u!45 &963194233
+Skybox:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 963194225}
+  m_Enabled: 1
+  m_CustomSkybox: {fileID: 0}
+--- !u!1 &1099252046
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1099252047}
+  - component: {fileID: 1099252048}
+  m_Layer: 0
+  m_Name: city
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &1099252047
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1099252046}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 10, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1099252048
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1099252046}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7c4b2e91a8d34f0c9b5e6d12a3f7084c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  placements:
+  - path: Assets/Scenes/Vox/City/road_cross.vox
+    localPosition: {x: -496, y: -8, z: -496}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/sidewalk_quarter.vox
+    localPosition: {x: 112, y: -4, z: 112}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/sidewalk_quarter.vox
+    localPosition: {x: -496, y: -4, z: 112}
+    localEuler90: {x: 0, y: 270, z: 0}
+  - path: Assets/Scenes/Vox/City/sidewalk_quarter.vox
+    localPosition: {x: -496, y: -4, z: -496}
+    localEuler90: {x: 0, y: 180, z: 0}
+  - path: Assets/Scenes/Vox/City/sidewalk_quarter.vox
+    localPosition: {x: 112, y: -4, z: -496}
+    localEuler90: {x: 0, y: 90, z: 0}
+  - path: Assets/Scenes/Vox/City/plot_quarter.vox
+    localPosition: {x: 176, y: -4, z: 176}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/plot_quarter.vox
+    localPosition: {x: -496, y: -4, z: 176}
+    localEuler90: {x: 0, y: 270, z: 0}
+  - path: Assets/Scenes/Vox/City/plot_quarter.vox
+    localPosition: {x: -496, y: -4, z: -496}
+    localEuler90: {x: 0, y: 180, z: 0}
+  - path: Assets/Scenes/Vox/City/plot_quarter.vox
+    localPosition: {x: 176, y: -4, z: -496}
+    localEuler90: {x: 0, y: 90, z: 0}
+  - path: Assets/Scenes/Vox/City/tower_a.vox
+    localPosition: {x: -480, y: 4, z: 192}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tower_b.vox
+    localPosition: {x: 192, y: 4, z: 192}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tower_c.vox
+    localPosition: {x: 192, y: 4, z: -496}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/lowrise_a.vox
+    localPosition: {x: -496, y: 4, z: -496}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/lowrise_b.vox
+    localPosition: {x: 192, y: 4, z: -336}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/car_sedan_red.vox
+    localPosition: {x: -484, y: 0, z: 16}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/car_taxi.vox
+    localPosition: {x: -308, y: 0, z: 16}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/car_white_van.vox
+    localPosition: {x: 412, y: 0, z: 72}
+    localEuler90: {x: 0, y: 180, z: 0}
+  - path: Assets/Scenes/Vox/City/car_sedan_red.vox
+    localPosition: {x: 236, y: 0, z: 72}
+    localEuler90: {x: 0, y: 180, z: 0}
+  - path: Assets/Scenes/Vox/City/car_taxi.vox
+    localPosition: {x: 16, y: 0, z: -420}
+    localEuler90: {x: 0, y: 270, z: 0}
+  - path: Assets/Scenes/Vox/City/car_white_van.vox
+    localPosition: {x: -96, y: 0, z: 348}
+    localEuler90: {x: 0, y: 90, z: 0}
+  - path: Assets/Scenes/Vox/City/traffic_light_stop.vox
+    localPosition: {x: 112, y: 4, z: 140}
+    localEuler90: {x: 0, y: 180, z: 0}
+  - path: Assets/Scenes/Vox/City/traffic_light_go.vox
+    localPosition: {x: -156, y: 4, z: 112}
+    localEuler90: {x: 0, y: 270, z: 0}
+  - path: Assets/Scenes/Vox/City/traffic_light_go.vox
+    localPosition: {x: -184, y: 4, z: -156}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/traffic_light_stop.vox
+    localPosition: {x: 140, y: 4, z: -184}
+    localEuler90: {x: 0, y: 90, z: 0}
+  - path: Assets/Scenes/Vox/City/street_lamp.vox
+    localPosition: {x: 232, y: 4, z: 108}
+    localEuler90: {x: 0, y: 90, z: 0}
+  - path: Assets/Scenes/Vox/City/street_lamp.vox
+    localPosition: {x: -248, y: 4, z: 108}
+    localEuler90: {x: 0, y: 90, z: 0}
+  - path: Assets/Scenes/Vox/City/street_lamp.vox
+    localPosition: {x: -248, y: 4, z: -148}
+    localEuler90: {x: 0, y: 270, z: 0}
+  - path: Assets/Scenes/Vox/City/street_lamp.vox
+    localPosition: {x: 232, y: 4, z: -148}
+    localEuler90: {x: 0, y: 270, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: 180, y: 4, z: 124}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: 276, y: 4, z: 124}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: -228, y: 4, z: 124}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: -324, y: 4, z: 124}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: -228, y: 4, z: -172}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: -324, y: 4, z: -172}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: 180, y: 4, z: -172}
+    localEuler90: {x: 0, y: 0, z: 0}
+  - path: Assets/Scenes/Vox/City/tree.vox
+    localPosition: {x: 276, y: 4, z: -172}
+    localEuler90: {x: 0, y: 0, z: 0}
+  voxelScale: 1
+  bakeOnStart: 1
 --- !u!1 &1171443738
 GameObject:
   m_ObjectHideFlags: 0
@@ -432,7 +610,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!114 &1171443739
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -446,6 +624,9 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   voxFilePath: Assets/Scenes/Vox/castle-all.vox
+  localPosition: {x: 0, y: 0, z: 0}
+  localEuler90: {x: 0, y: 0, z: 0}
+  active: 1
   voxelScale: 1
   loadOnStart: 1
   handle: -1
@@ -513,54 +694,6 @@ MonoBehaviour:
     isActive: 0
   - filePath: Assets/Scenes/Vox/castle.vox
     isActive: 0
---- !u!1 &1874915266
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 1874915268}
-  - component: {fileID: 1874915267}
-  m_Layer: 0
-  m_Name: House
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 0
---- !u!114 &1874915267
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1874915266}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 039da382c5b1af1478f29389f7918d5b, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
-  voxFilePath: Assets/Scenes/Vox/japanese_voxel_house.vox
-  voxelScale: 1
-  loadOnStart: 1
-  handle: -1
---- !u!4 &1874915268
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1874915266}
-  serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children: []
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
@@ -570,4 +703,4 @@ SceneRoots:
   - {fileID: 1576022978}
   - {fileID: 629151430}
   - {fileID: 1171443740}
-  - {fileID: 1874915268}
+  - {fileID: 1099252047}

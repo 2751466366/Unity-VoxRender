@@ -80,6 +80,8 @@ public class CameraRender : MonoBehaviour
 
     // SVO 构建状态
     private bool svoBuilt = false;
+    // VoxScene 最近一次已构建的版本号（每次 VoxScene.Bake 自增 → 丢弃旧 SVO 重建）
+    private int lastSceneVersion = -1;
 
     // SVO 路径追踪 RT
     private RenderTexture pathTracingRT;
@@ -240,24 +242,44 @@ public class CameraRender : MonoBehaviour
     /// <summary>检查是否需要构建 SVO：VoxDataProvider 有已加载资产且尚未构建。</summary>
     void TryBuildSVO()
     {
+        // VoxScene 重新 Bake 过 → 丢旧 SVO，走完整重建
+        int ver = VoxScene.BakedVersion;
+        if (ver != lastSceneVersion)
+        {
+            lastSceneVersion = ver;
+            if (svoBuilt)
+            {
+                SVOBuilder.Release();
+                svoBuilt = false;
+            }
+        }
+
         if (svoBuilt) return;
         var provider = VoxDataProvider.Instance;
         if (provider == null) return;
         if (provider.voxelElements.Count == 0) return;
 
-        float scale = 1f;
-        // 使用第一个 VoxModel 的 scale（场景中可能有多个，取首个有效值）
-        var models = FindObjectsOfType<VoxModel>();
-        foreach (var m in models)
-        {
-            if (m.Handle >= 0) { scale = m.voxelScale; break; }
-        }
-
-        SVOBuilder.Build(provider.Assets, scale);
+        SVOBuilder.Build(provider.Assets, ResolveVoxelScale());
         svoBuilt = true;
 
         // DXR 后端：标记场景需要重建（插件未就绪/不可用时静默忽略，不影响 svoBuilt）
         if (dxr != null) dxr.RequestSceneRebuild();
+    }
+
+    /// <summary>
+    /// 体素世界缩放：优先取 VoxScene 的场景级设置；没有 VoxScene 时回退到
+    /// 首个已加载 VoxModel 的值（保持旧场景行为）。
+    /// </summary>
+    float ResolveVoxelScale()
+    {
+        var scene = VoxScene.Active;
+        if (scene != null) return scene.voxelScale;
+
+        foreach (var m in FindObjectsOfType<VoxModel>())
+        {
+            if (m.Handle >= 0) return m.voxelScale;
+        }
+        return 1f;
     }
 
     // ============================================================

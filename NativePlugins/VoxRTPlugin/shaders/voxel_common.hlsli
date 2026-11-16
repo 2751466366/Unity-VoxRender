@@ -348,9 +348,14 @@ bool SampleEmissiveLight(float3 hitPosGrid, float3 NGrid,
     float distWorld = length(toLight);
     if (distWorld < 1e-4f) return false;
 
-    // 距离筛选（世界空间 100 单位）
-    if (distWorld > 100.0f) return false;
-
+    // ⚠ 这里**不能**按世界距离做硬截断。旧实现是：
+    //       if (distWorld > 100.0f) return false;
+    //   实测场景（castle-all / city-all，scale=1）包围盒 991×871×991、发光体素 64672 个，
+    //   而 alias table 是按**全场景**功率加权采样的 → 100 半径只能覆盖
+    //   0.49%（按体积）/ 3.2%（按地面面积）的样本，其余 97%+ 在这里被直接丢弃：
+    //     ① 丢光：2D 对数近似下 d∈[100,1000] 仍占直接光总量的约 1/3；
+    //     ② 丢样本：有效样本率极低是自发光 NEE 噪点的主因（方差被放大 ~30 倍）。
+    //   1/d² 的自然衰减已足够压制远场，近距萤火虫由 SamplePixel 的 firefly clamp 兜底。
     float3 lightDir = toLight / distWorld;
 
     // 法线半球检查
@@ -371,7 +376,11 @@ bool SampleEmissiveLight(float3 hitPosGrid, float3 NGrid,
     float pSelect   = lightLum / totalPower;
     directLight.radianceOverPdf = emColor / max(pSelect * distGrid2, 1e-12f);
     directLight.direction = lightDir;
-    directLight.distance = distWorld;
+    // ⚠ distance 必须用 **grid 单位**：调用方把它当作 ShadowRayVisible 的 TMax，
+    //   而阴影射线在 grid 空间发出（hitPos 是 grid 坐标）。
+    //   旧实现直接传世界距离，scale=1 时恰好相等所以没暴露，一旦场景缩放≠1
+    //   阴影射线就会过短或过长 → 错判遮挡。g_ToGrid.w = 1/scale。
+    directLight.distance = distWorld * g_ToGrid.w;
     directLight.pdf = 1.0f;  // delta 光源，MIS weight = 1.0
 
     return true;
@@ -411,6 +420,13 @@ bool SampleSunLight(float3 NGrid, inout uint seed, out DirectLight directLight)
 }
 
 // NEE — 统一光源采样入口（HDR 环境光 + 方向光 + 自发光体素，one-sample MIS）
+//
+// ⚠ 无偏性：三选一随机采样后，被选中分支的贡献必须除以该分支的**选择概率**
+//    pChoose = weight / totalW，而不仅仅是 1/pdf_sample。
+//    此前只写了 1/pdf_sample、漏掉 1/pChoose，三条 NEE 直接光因此被统一压低
+//    1/totalW 倍（三支权重各约 1/3 时即暗 3 倍）—— 这是「体素光太暗」的直接原因。
+//    外层 misWeight 不受影响：环境光的 BSDF 采样侧用的是同一个原始 EnvironmentLightPDF，
+//    选择概率在 balance heuristic 的比值里自然消掉。
 void SampleLights(float3 hitPosGrid, float3 NGrid, float3 woGrid,
                   inout uint seed, out DirectLight directLight)
 {
@@ -440,8 +456,8 @@ void SampleLights(float3 hitPosGrid, float3 NGrid, float3 woGrid,
         float3 radianceOverPdf = SampleEnvironmentLight(NGrid, seed, lightDirGrid, envPDF);
 
         directLight.direction = lightDirGrid;
-        directLight.pdf = envPDF;  // 原始 PDF，选择概率在期望中自然消掉
-        directLight.radianceOverPdf = radianceOverPdf;
+        directLight.pdf = envPDF;                       // 原始 PDF，供平衡启发式比值使用
+        directLight.radianceOverPdf = radianceOverPdf / (envWeight / totalW);
         // distance 保持 INFINITE
     }
     else if (r < envWeight + sunWeight && hasSun)
@@ -451,7 +467,7 @@ void SampleLights(float3 hitPosGrid, float3 NGrid, float3 woGrid,
         if (SampleSunLight(NGrid, seed, sunLight))
         {
             directLight = sunLight;
-            directLight.pdf = sunLight.pdf;
+            directLight.radianceOverPdf /= (sunWeight / totalW);
         }
     }
     else if (hasEm)
@@ -461,7 +477,7 @@ void SampleLights(float3 hitPosGrid, float3 NGrid, float3 woGrid,
         if (SampleEmissiveLight(hitPosGrid, NGrid, seed, emLight))
         {
             directLight = emLight;
-            directLight.pdf = emLight.pdf;
+            directLight.radianceOverPdf /= (emWeight / totalW);
         }
     }
 }
