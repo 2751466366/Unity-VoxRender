@@ -51,6 +51,18 @@ public class CameraRender : MonoBehaviour
              "组件禁用或切回 Compute 时自动恢复")]
     public bool suppressUnitySceneRender = true;
 
+    [Header("Sky (Path Tracing)")]
+    [Tooltip("路径追踪的天空来源：\n" +
+             "Auto = 解析相机 / Lighting 面板的天空盒材质（支持 Skybox/Cubemap 的 _Tex，以及 Skybox/6 Sided 的六面）；\n" +
+             "SolidColor = 忽略天空盒，始终使用下面的纯色")]
+    public SkySource skySource = SkySource.Auto;
+
+    [Tooltip("纯色天空颜色（线性 HDR，1.0 约等于中灰）。Auto 模式下解析不到天空盒时也用它兜底。\n" +
+             "全黑 = 无环境光（纯夜景，仅靠自发光 / 太阳照明）")]
+    public Color skySolidColor = new Color(0.05f, 0.06f, 0.08f, 1f);
+
+    public enum SkySource { Auto, SolidColor }
+
     /// <summary>PathTracing 后端选择。</summary>
     public enum PathTracingBackend { Auto, DXR, Compute }
 
@@ -198,6 +210,12 @@ public class CameraRender : MonoBehaviour
         ReleaseDLSS();
         ReleaseRTs();
         ReleaseRetiredRTsImmediate();   // 组件已禁用，不会再有新命令引用这些 RT
+        if (skyCubeCache != null)
+        {
+            if (Application.isPlaying) Destroy(skyCubeCache); else DestroyImmediate(skyCubeCache);
+            skyCubeCache = null;
+            skyCubeCacheSrc = null;
+        }
         SVOBuilder.Release();
         svoBuilt = false;
 
@@ -792,14 +810,10 @@ public class CameraRender : MonoBehaviour
                 svoPathTracing.SetTexture(kernel, "_NormalRoughnessRT", normalRoughnessRT);
             }
 
-            // 天空盒
-            Vector3 skyColor = new Vector3(1.5f, 2.0f, 3.0f); // HDR 回退天空色（确保无 Cubemap 时仍有足够亮度）
-            Cubemap skyCubemap = null;
-            var skybox = cam.GetComponent<Skybox>();
-            if (skybox != null && skybox.material != null && skybox.material.HasProperty("_Tex"))
-                skyCubemap = skybox.material.GetTexture("_Tex") as Cubemap;
-            if (skyCubemap == null && RenderSettings.skybox != null && RenderSettings.skybox.HasProperty("_Tex"))
-                skyCubemap = RenderSettings.skybox.GetTexture("_Tex") as Cubemap;
+            // 天空盒（与 DXR 分支共用同一解析：支持 Skybox/Cubemap 与 Skybox/6 Sided；
+            // 解析不到时退回 skySolidColor，不再用硬编码亮色 —— 那会把全黑天空盒变成全白）
+            Vector3 skyColor = new Vector3(skySolidColor.r, skySolidColor.g, skySolidColor.b);
+            Cubemap skyCubemap = ResolveSkyCubemap();
             if (skyCubemap != null)
             {
                 svoPathTracing.SetTexture(kernel, "_SkyboxTex", skyCubemap);
@@ -862,14 +876,10 @@ public class CameraRender : MonoBehaviour
         if (!dxr.TryBuildScene(provider.voxelElements, provider.materialElements, SVOBuilder.VoxelWorldSize))
             return false;
 
-        // ---- 天空盒（与 compute 分支同一取法；cubemap 不可用时插件内部回退程序化天空）----
-        Vector3 skyColor = new Vector3(1.5f, 2.0f, 3.0f); // HDR 回退天空色，与 compute 分支保持一致
-        Cubemap skyCubemap = null;
-        var skybox = cam.GetComponent<Skybox>();
-        if (skybox != null && skybox.material != null && skybox.material.HasProperty("_Tex"))
-            skyCubemap = skybox.material.GetTexture("_Tex") as Cubemap;
-        if (skyCubemap == null && RenderSettings.skybox != null && RenderSettings.skybox.HasProperty("_Tex"))
-            skyCubemap = RenderSettings.skybox.GetTexture("_Tex") as Cubemap;
+        // ---- 天空盒（与 compute 分支共用同一解析：Skybox/Cubemap 与 Skybox/6 Sided 均可；
+        //      解析不到时退回 skySolidColor；插件侧只在完全无天空贴图时才用内部黑兜底）----
+        Vector3 skyColor = new Vector3(skySolidColor.r, skySolidColor.g, skySolidColor.b);
+        Cubemap skyCubemap = ResolveSkyCubemap();
 
         Matrix4x4 viewToClip = GL.GetGPUProjectionMatrix(jitteredProj, false);
         Matrix4x4 vp = viewToClip * cam.worldToCameraMatrix;
@@ -965,6 +975,131 @@ public class CameraRender : MonoBehaviour
         dir = cachedSunDir;
         color = cachedSunColor;
         has = sunCacheValid;
+    }
+
+    // ── 天空盒解析 ────────────────────────────────────────────────────────
+    // 路径追踪需要一张 Cubemap 来采样天空辐射，而 Unity 的天空盒有四种 shader，
+    // 只有 Skybox/Cubemap 的 _Tex 直接就是 Cubemap：
+    //   Skybox/Cubemap    → _Tex (Cubemap)                        直接可用
+    //   Skybox/6 Sided    → _FrontTex/_BackTex/… (6× Texture2D)   Graphics.CopyTexture 合成（带缓存）
+    //   Skybox/Panoramic  → _MainTex（等距柱状 Texture2D）         未支持
+    //   Skybox/Procedural → 只有 _SkyTint / _GroundColor          未支持
+    //
+    // ⚠ 旧实现只认 _Tex，且解析不到时用硬编码的 (1.5, 2.0, 3.0) 作兜底天空色。
+    //   后果：用户把 Lighting 面板的天空盒换成 Skybox/6 Sided（或任何非 Cubemap 材质）后，
+    //   _Tex 不存在 → 走兜底色 → 线性 1.5/2/3 经 gamma 上屏就是一片全白，
+    //   且 compute / DXR 两个后端同时命中（两处各自硬编码了同一个值）。
+    private Cubemap  skyCubeCache;
+    private Material skyCubeCacheSrc;     // 缓存对应的源材质（换材质则重建）
+    private int      skyCubeCacheTexId;   // 正面贴图 instanceID（换图则重建）
+    private bool     skyFallbackWarned;   // 解析失败只提示一次
+
+    // Unity Cubemap 的面顺序固定为 +X, -X, +Y, -Y, +Z, -Z；Skybox/6 Sided 的属性名与之的对应关系如下
+    private static readonly string[] SixSidedFaceProps =
+        { "_RightTex", "_LeftTex", "_UpTex", "_DownTex", "_FrontTex", "_BackTex" };
+
+    /// <summary>
+    /// 解析当前生效的天空盒为 Cubemap。返回 null 表示没有可用天空贴图，
+    /// 调用方应改用 skySolidColor（不再回退到硬编码亮色）。
+    /// 优先级与 Unity 一致：相机 Skybox 组件（enabled）&gt; RenderSettings.skybox。
+    /// </summary>
+    Cubemap ResolveSkyCubemap()
+    {
+        if (skySource == SkySource.SolidColor) return null;
+
+        if (camSkybox == null && cam != null) camSkybox = cam.GetComponent<Skybox>();
+        if (camSkybox != null && camSkybox.enabled && camSkybox.material != null)
+        {
+            var c = TryMaterialToCubemap(camSkybox.material);
+            if (c != null) return c;
+        }
+        if (RenderSettings.skybox != null)
+        {
+            var c = TryMaterialToCubemap(RenderSettings.skybox);
+            if (c != null) return c;
+        }
+        return null;
+    }
+
+    Cubemap TryMaterialToCubemap(Material mat)
+    {
+        // 1) Skybox/Cubemap 等：_Tex 本身就是 Cubemap
+        if (mat.HasProperty("_Tex"))
+        {
+            var cube = mat.GetTexture("_Tex") as Cubemap;
+            if (cube != null) return cube;
+        }
+
+        // 2) Skybox/6 Sided：六面合成一张 Cubemap
+        if (mat.HasProperty("_FrontTex"))
+        {
+            var composed = ComposeSixSided(mat);
+            if (composed != null) return composed;
+        }
+
+        if (!skyFallbackWarned)
+        {
+            skyFallbackWarned = true;
+            Debug.LogWarning($"[PathTracing] 天空盒材质 '{mat.name}'（shader={mat.shader.name}）无法解析为 Cubemap，" +
+                             $"改用纯色天空 skySolidColor={skySolidColor}。" +
+                             $"支持 Skybox/Cubemap 与 Skybox/6 Sided；Panoramic / Procedural 请改用这两种之一。");
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 把 Skybox/6 Sided 的六张面贴图合成成一张 Cubemap。
+    /// 用 Graphics.CopyTexture 做 GPU 侧复制，不要求源贴图开启 Read/Write；
+    /// 结果按（材质，正面贴图 instanceID）缓存，避免每帧重建。
+    /// </summary>
+    Cubemap ComposeSixSided(Material mat)
+    {
+        var front = mat.GetTexture("_FrontTex") as Texture2D;
+        if (front == null) return null;
+
+        int texId = front.GetInstanceID();
+        if (skyCubeCache != null && skyCubeCacheSrc == mat && skyCubeCacheTexId == texId)
+            return skyCubeCache;
+
+        int size = front.width;
+        if (size <= 0 || front.height != size) return null;   // Cubemap 要求正方形等尺寸
+
+        var faces = new Texture2D[6];
+        for (int i = 0; i < 6; i++)
+        {
+            faces[i] = mat.HasProperty(SixSidedFaceProps[i])
+                ? mat.GetTexture(SixSidedFaceProps[i]) as Texture2D
+                : null;
+            if (faces[i] == null) faces[i] = front;           // 缺面用正面顶替（纯色天空盒六面相同）
+            if (faces[i].width != size || faces[i].height != size) return null;
+        }
+
+        // 源贴图格式可能因平台/压缩而不同，统一使用正面的格式，保证 CopyTexture 格式匹配
+        Cubemap cube = null;
+        try
+        {
+            cube = new Cubemap(size, front.format, false);
+            for (int i = 0; i < 6; i++)
+                Graphics.CopyTexture(faces[i], 0, 0, cube, i, 0);
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogWarning($"[PathTracing] 6-Sided 天空盒合成失败（{front.format}, {size}px）：{ex.Message}");
+            if (cube != null)
+            {
+                if (Application.isPlaying) Destroy(cube); else DestroyImmediate(cube);
+            }
+            return null;
+        }
+
+        if (skyCubeCache != null)
+        {
+            if (Application.isPlaying) Destroy(skyCubeCache); else DestroyImmediate(skyCubeCache);
+        }
+        skyCubeCache = cube;
+        skyCubeCacheSrc = mat;
+        skyCubeCacheTexId = texId;
+        return skyCubeCache;
     }
 
     /// <summary>

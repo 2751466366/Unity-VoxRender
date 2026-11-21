@@ -26,7 +26,7 @@ RenderSettings:
   m_AmbientIntensity: 1
   m_AmbientMode: 0
   m_SubtractiveShadowColor: {r: 0.42, g: 0.478, b: 0.627, a: 1}
-  m_SkyboxMaterial: {fileID: 2100000, guid: 27c47009aa121994a87b0b15568b735b, type: 2}
+  m_SkyboxMaterial: {fileID: 2100000, guid: ac086553d4f8c1344a64790b6dcd3d7d, type: 2}
   m_HaloStrength: 0.5
   m_FlareStrength: 1
   m_FlareFadeSpeed: 3
@@ -281,8 +281,6 @@ GameObject:
   - component: {fileID: 963194229}
   - component: {fileID: 963194230}
   - component: {fileID: 963194231}
-  - component: {fileID: 963194233}
-  - component: {fileID: 963194232}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -400,6 +398,8 @@ MonoBehaviour:
   maxBounceDepth: 3
   pathTracingBackend: 1
   suppressUnitySceneRender: 1
+  skySource: 0
+  skySolidColor: {r: 0.05, g: 0.06, b: 0.08, a: 1}
   enableDLSS: 1
   dlssMode: 1
   dlssQuality: 5
@@ -415,30 +415,12 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 431ac309bfbb43643ae84f276f219dd7, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  enableRemoval: 1
+  enableRemoval: 0
   resetAccumulation: 0
   drawHitGizmo: 1
   verboseLogging: 1
   enableDragBrush: 1
   dragSampleStepPixels: 4
---- !u!45 &963194232
-Skybox:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 963194225}
-  m_Enabled: 1
-  m_CustomSkybox: {fileID: 0}
---- !u!45 &963194233
-Skybox:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 963194225}
-  m_Enabled: 1
-  m_CustomSkybox: {fileID: 0}
 --- !u!1 &1099252046
 GameObject:
   m_ObjectHideFlags: 0
