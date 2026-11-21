@@ -6,48 +6,33 @@ using UnityEngine;
 using UnityEngine.Rendering;
 
 /// <summary>
-/// Built-in RP 两阶段延迟渲染管线（挂载到 Camera 上）。
+/// 体素路径追踪渲染管线（挂载到 Camera 上）。
 ///
-/// 仅保留两种渲染模式：
-///   RayTracing  — 两阶段 SVO 延迟渲染：
-///     Stage 1 (GBuffer):   SVO_GBuffer.compute 遍历 SVO，写入 Albedo/Normal/WorldPos
-///     Stage 2 (Lighting):  VoxRender_Lighting.compute 读 GBuffer + SVO 阴影射线 + 光照合成
-///   PathTracing — SVO 路径追踪（多弹射、NEE、MIS）
+/// 两条后端，由 pathTracingBackend 决定：
+///   RayTracing — Vulkan 硬件光追（VoxVkPlugin.dll + voxel_pathtracing.spv）
+///   Compute    — SVO_PathTracing.compute（原实现，冻结保留，用于 A/B 对拍与回退）
 ///
 /// 使用方式：
 ///   1. 将本组件挂到 Main Camera 上
-///   2. 拖入 SVO_GBuffer.compute 和 VoxRender_Lighting shader
+///   2. 拖入 SVO_PathTracing.compute（仅 compute 后端需要）
 ///   3. 场景中放一个 Directional Light
 /// </summary>
 // [ExecuteInEditMode]
 public class CameraRender : MonoBehaviour
 {
-    [Header("Lighting Settings")]
-    [Range(0f, 1f)] public float ambient = 0.2f;
-
-    [Header("Debug")]
-    [Tooltip("渲染模式")]
-    public DebugView debugView = DebugView.RayTracing;
-
-    [Tooltip("SVO GBuffer 计算着色器（拖入 SVO_GBuffer.compute）")]
-    public ComputeShader svoGBuffer;
-
-    [Tooltip("SVO 光照计算着色器（拖入 VoxRender_Lighting.compute）")]
-    public ComputeShader svoLighting;
-
-    [Tooltip("SVO 路径追踪计算着色器（拖入 SVO_PathTracing.compute）")]
+    [Tooltip("SVO 路径追踪计算着色器（拖入 SVO_PathTracing.compute，仅 compute 后端需要）")]
     public ComputeShader svoPathTracing;
 
     [Header("Path Tracing")]
     [Range(1, 16)] public int maxBounceDepth = 4;
 
     [Header("Path Tracing Backend")]
-    [Tooltip("DXR：8³ 砖块 AABB + Intersection Shader 无栈 DDA（需 VoxRTPlugin.dll + voxel_pathtracing.dxil）；\n" +
+    [Tooltip("光追：8³ 砖块 AABB + Intersection Shader 无栈 DDA（Vulkan 硬件光追，需 VoxVkPlugin.dll + voxel_pathtracing.spv）；\n" +
              "Compute：SVO_PathTracing.compute（原实现，冻结保留，用于 A/B 对拍与回退）；\n" +
-             "Auto：优先 DXR，不可用自动回退 Compute")]
+             "Auto：优先光追，不可用自动回退 Compute")]
     public PathTracingBackend pathTracingBackend = PathTracingBackend.Auto;
 
-    [Tooltip("DXR 渲染时关闭 Unity 自身场景渲染（cullingMask=0 + 关闭相机 Skybox），省掉无用的场景 Pass；" +
+    [Tooltip("光追渲染时关闭 Unity 自身场景渲染（cullingMask=0 + 关闭相机 Skybox），省掉无用的场景 Pass；" +
              "组件禁用或切回 Compute 时自动恢复")]
     public bool suppressUnitySceneRender = true;
 
@@ -64,7 +49,7 @@ public class CameraRender : MonoBehaviour
     public enum SkySource { Auto, SolidColor }
 
     /// <summary>PathTracing 后端选择。</summary>
-    public enum PathTracingBackend { Auto, DXR, Compute }
+    public enum PathTracingBackend { Auto, RayTracing, Compute }
 
     [Header("DLSS")]
     [Tooltip("启用 DLSS 降噪（RR/SR 均可按档位超分）；插件不可用时自动回退时域累积")]
@@ -82,12 +67,6 @@ public class CameraRender : MonoBehaviour
         /// <summary>DLSS 质量档位（对应 NVSDK_NGX_PerfQuality_Value）。</summary>
         public enum DLSSQualityMode { DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance }
 
-    public enum DebugView
-    {
-        RayTracing,
-        PathTracing,
-    }
-
     private Camera cam;
 
     // SVO 构建状态
@@ -101,9 +80,9 @@ public class CameraRender : MonoBehaviour
     private Matrix4x4 prevViewMatrix;
     private Matrix4x4 prevProjMatrix;
 
-    // ---- DXR 后端（VoxRTPlugin.dll）----
-    private DXRPathTracer dxr;
-    private bool dxrWarmupDone;              // 预热已完成（或已判定无需预热）
+    // ---- 光追后端（VoxVkPlugin.dll）----
+    private VoxPathTracer pathTracer;
+    private bool pathTracerWarmupDone;              // 预热已完成（或已判定无需预热）
 
     // 被原生插件引用过的 RT：延迟释放（原因见 RetireAndClear 上方注释）
     private readonly List<RenderTexture> retiredRTs = new List<RenderTexture>();
@@ -125,6 +104,14 @@ public class CameraRender : MonoBehaviour
     private bool dlssCreatePending = false;   // CREATE 事件已发出
     private bool dlssNeedsReset = false;      // 下一帧 evaluate 带 reset（丢弃历史）
     private bool dlssFailedLogged = false;    // 失败日志只打一次
+
+    /// <summary>
+    /// RR 的 CreateFeature 真的失败过。能力位（<c>DLSS_RRAvailable</c>）说 RR 可用的机器，
+    /// 在 Vulkan 下 NGX 仍可能以 <c>INVALID_PARAMETER</c> 拒绝 CreateFeature1；
+    /// 只信能力位就会永远卡在 FEATURE_FAILED，导致整个 DLSS 用不上。
+    /// 置位后 <c>ResolveDLSSMode</c> 永久选 SR。
+    /// </summary>
+    private bool dlssRRBlocked = false;
     private int  dlssState = DLSSInterop.StateNotInitialized;
     private int  haltonIndex = 0;
     private Matrix4x4 prevJitteredVP = Matrix4x4.identity;
@@ -155,27 +142,9 @@ public class CameraRender : MonoBehaviour
     private RenderTexture specularAlbedoRT;
     private RenderTexture normalRoughnessRT;  // xyz=世界法线, w=roughness
 
-    // SVO G-Buffer RenderTextures（由 SVO_GBuffer.compute 写入）
-    private RenderTexture gBufferAlbedo;    // RT0: ARGB32
-    private RenderTexture gBufferNormal;    // RT1: ARGBHalf
-    private RenderTexture gBufferWorldPos;  // RT2: ARGBHalf
-
-    // SVO Lighting 输出 RT
-    private RenderTexture lightingRT;
-
     // DLSS keyword 变体（SVO_PathTracing.compute 的 multi_compile_local）
     private const string DlssOnKeyword = "DLSS_ON";
     private const string DlssRrKeyword = "DLSS_RR";
-
-    // Shader property IDs
-    private static readonly int AlbedoTexID   = Shader.PropertyToID("_AlbedoTex");
-    private static readonly int NormalTexID   = Shader.PropertyToID("_NormalTex");
-    private static readonly int WorldPosTexID = Shader.PropertyToID("_WorldPosTex");
-    private static readonly int AmbientID     = Shader.PropertyToID("_Ambient");
-    private static readonly int LightDirID    = Shader.PropertyToID("_LightDir");
-    private static readonly int LightColorID  = Shader.PropertyToID("_LightColor");
-    private static readonly int SkyboxTexID   = Shader.PropertyToID("_SkyboxTex");
-    private static readonly int InverseVPID   = Shader.PropertyToID("_InverseVP");
 
     void OnEnable()
     {
@@ -190,13 +159,15 @@ public class CameraRender : MonoBehaviour
         dlssInitAttempted = false;
         dlssFailedLogged = false;
 
-        // ---- DXR 后端：新建状态机 + 订阅体素删除事件（SVOBuilder 仅追加，无订阅者时零开销）----
-        dxr = new DXRPathTracer();
+        // ---- 光追后端：新建状态机 + 订阅体素删除事件（SVOBuilder 仅追加，无订阅者时零开销）----
+        // LogBanner 只打一行：确认"当前图形 API → 哪个插件 DLL"，排查时先看这一行。
+        VoxBackend.LogBanner();
+        pathTracer = new VoxPathTracer();
         SVOBuilder.VoxelRemoved += OnVoxelRemoved;
 
-        // DXR 预热：不等用户切到 PathTracing 才开始推 INIT/BUILD_SCENE（那样头两帧必然回退 compute）。
+        // 光追预热：不等用户切到 PathTracing 才开始推 INIT/BUILD_SCENE（那样头两帧必然回退 compute）。
         // 纯 Compute 后端不需要预热，跳过以省掉 BLAS/TLAS 的内存与构建时间。
-        dxrWarmupDone = false;   // 新状态机 = 重新预热（每帧在 OnPreRender 里推进）
+        pathTracerWarmupDone = false;   // 新状态机 = 重新预热（每帧在 OnPreRender 里推进）
     }
 
     void OnDisable()
@@ -205,10 +176,9 @@ public class CameraRender : MonoBehaviour
         SetUnitySceneSuppressed(false);
 
         SVOBuilder.VoxelRemoved -= OnVoxelRemoved;
-        if (dxr != null) { dxr.Shutdown(); dxr = null; }
+        if (pathTracer != null) { pathTracer.Shutdown(); pathTracer = null; }
 
         ReleaseDLSS();
-        ReleaseRTs();
         ReleaseRetiredRTsImmediate();   // 组件已禁用，不会再有新命令引用这些 RT
         if (skyCubeCache != null)
         {
@@ -218,14 +188,6 @@ public class CameraRender : MonoBehaviour
         }
         SVOBuilder.Release();
         svoBuilt = false;
-
-        if (lightingRT != null)
-        {
-            lightingRT.Release();
-            if (Application.isPlaying) Destroy(lightingRT);
-            else DestroyImmediate(lightingRT);
-            lightingRT = null;
-        }
 
         if (pathTracingRT != null)
         {
@@ -238,23 +200,13 @@ public class CameraRender : MonoBehaviour
 
     void OnPreRender()
     {
-        EnsureRTs();
         TryBuildSVO();
         FlushRetiredRTs();
 
-        // 预热必须在渲染上下文里推进（原因见 AdvanceDXRWarmup 注释），不能放协程
-        AdvanceDXRWarmup();
+        // 预热必须在渲染上下文里推进（原因见 AdvancePathTracerWarmup 注释），不能放协程
+        AdvancePathTracerWarmup();
 
-        if (debugView == DebugView.RayTracing)
-        {
-            if (svoBuilt)
-                DispatchSVOGBuffer();
-        }
-        else if (debugView == DebugView.PathTracing)
-        {
-            if (svoBuilt)
-                DispatchSVOPathTracingPre();
-        }
+        if (svoBuilt) DispatchSVOPathTracingPre();
     }
 
     /// <summary>检查是否需要构建 SVO：VoxDataProvider 有已加载资产且尚未构建。</summary>
@@ -280,8 +232,8 @@ public class CameraRender : MonoBehaviour
         SVOBuilder.Build(provider.Assets, ResolveVoxelScale());
         svoBuilt = true;
 
-        // DXR 后端：标记场景需要重建（插件未就绪/不可用时静默忽略，不影响 svoBuilt）
-        if (dxr != null) dxr.RequestSceneRebuild();
+        // 光追后端：标记场景需要重建（插件未就绪/不可用时静默忽略，不影响 svoBuilt）
+        if (pathTracer != null) pathTracer.RequestSceneRebuild();
     }
 
     /// <summary>
@@ -301,34 +253,33 @@ public class CameraRender : MonoBehaviour
     }
 
     // ============================================================
-    //  DXR 预热：在进入 PathTracing 模式之前把插件推到 READY
+    //  光追预热：在进入 PathTracing 模式之前把插件推到 READY
     //
     //  INIT / BUILD_SCENE 都是「发事件 → 下一帧才读到结果」的异步操作，而两者都与相机
-    //  分辨率无关（RTInitData 只有 dxilPath；BUILD_SCENE 只吃体素数据）。若等用户切到
+    //  分辨率无关（RTInitData 只有 shaderPath；BUILD_SCENE 只吃体素数据）。若等用户切到
     //  PathTracing 才开始推进，前两帧必然回退 compute → 切场景瞬间画面会跳一下。
-    //  这里提前把这两步推完，切过去时第 1 帧就是 DXR。
+    //  这里提前把这两步推完，切过去时第 1 帧就是光追。
     //
     //  ⚠ 只能在 OnPreRender 里推进，不能改成协程（Update 阶段）：
-    //    插件用 IUnityGraphicsD3D12::ExecuteCommandList 提交自己的命令列表，Unity 要求它
-    //    挂在**当前帧的渲染上下文**上，并返回该列表的帧围栏值。在 Update 阶段提交
-    //    （Graphics.ExecuteCommandBuffer 在协程里）会让围栏记账错位：插件拿到的 fenceValue
-    //    无效 → 下一轮 BeginCmdList 误判槽空闲、Reset 仍在飞行的 allocator
-    //    → 延迟到 present 时才爆 DXGI_ERROR_INVALID_CALL(0x887a0001)，设备被移除。
+    //    插件要把自己的命令缓冲插在**当前帧 Unity 正在录的**命令流里（AccessQueue 回调
+    //    拿到 Unity 的 VkCommandBuffer，插件在队尾追加并 flush）。在 Update 阶段提交会
+    //    让插件的命令落在 Unity 尚未开始录制的那一帧上：轻则光追结果晚一帧，
+    //    重则与 Unity 自己的 barrier 撞车 → VK_ERROR_DEVICE_LOST。
     //
-    //  失败（DLL 缺失 / GPU 不支持）由 DXRPathTracer 自己置 Unavailable，此后不再推进，
+    //  失败（DLL 缺失 / GPU 不支持）由 VoxPathTracer 自己置 Unavailable，此后不再推进，
     //  行为与未预热时一致：永久回退 compute。
     //
     //  ⚠ 必须避开 DLSS 的 feature 创建窗口（见下方 step 3 的守卫）：
     //    NGX 的 CreateFeature 在内部一次性创建几十 MB 共享资源并往它拿到的命令列表里录命令，
-    //    实测与 DXR 的 INIT/BUILD_SCENE 命令列表撞在同一个 GPU 窗口时，会在
+    //    实测与光追的 INIT/BUILD_SCENE 命令列表撞在同一个 GPU 窗口时，会在
     //    NVSDK_NGX_CreateFeature 内部直接触发设备移除（present 887a0005 → 887a0001）。
     //    预热的作用是把这两步提前，而不是提前到 DLSS 初始化中间去。
     // ============================================================
-    void AdvanceDXRWarmup()
+    void AdvancePathTracerWarmup()
     {
-        if (dxrWarmupDone) return;
-        if (pathTracingBackend == PathTracingBackend.Compute) { dxrWarmupDone = true; return; }
-        if (dxr == null || dxr.IsUnavailable || cam == null) { dxrWarmupDone = true; return; }
+        if (pathTracerWarmupDone) return;
+        if (pathTracingBackend == PathTracingBackend.Compute) { pathTracerWarmupDone = true; return; }
+        if (pathTracer == null || pathTracer.IsUnavailable || cam == null) { pathTracerWarmupDone = true; return; }
 
         // 1. 等 SVO 建好：SVOBuilder.VoxelWorldSize（= sScale）在那之前不是有效值，
         //    提前 BUILD_SCENE 会用错的体素尺寸建 BLAS。
@@ -338,71 +289,22 @@ public class CameraRender : MonoBehaviour
         var provider = VoxDataProvider.Instance;
         if (provider == null || provider.voxelElements.Count == 0) return;
 
-        // 3. PathTracing 模式下给 DLSS 让路：feature 未就绪（含尚未 INIT / 正在 CREATE）时不推进。
-        //    PathTracing 分支里 AdvanceDLSSState 跑在 DispatchDXRPathTracing 之前，若预热在这里插队，
-        //    DXR 的 INIT/BUILD_SCENE 就会与 NGX CreateFeature 挤在同一帧 → 设备移除（见上方注释）。
-        //    RayTracing 模式完全不走 DLSS 分支，无需等待。
-        if (debugView == DebugView.PathTracing && enableDLSS)
+        // 3. 给 DLSS 让路：feature 未就绪（含尚未 INIT / 正在 CREATE）时不推进。
+        //    AdvanceDLSSState 跑在 DispatchPathTracing 之前，若预热在这里插队，
+        //    光追的 INIT/BUILD_SCENE 就会与 NGX CreateFeature 挤在同一帧 → 设备移除（见上方注释）。
+        if (enableDLSS)
         {
             int dlssNow = SafeGetDLSSState();
             if (dlssNow >= 0 && dlssNow != DLSSInterop.StateFeatureReady) return;
         }
 
         // 4. INIT → BUILD_SCENE：每帧推进一步（状态机内部保证每步只发一次事件）
-        if (!dxr.TryInitialize(cam.pixelWidth, cam.pixelHeight)) return;
-        if (!dxr.TryBuildScene(provider.voxelElements, provider.materialElements,
+        if (!pathTracer.TryInitialize(cam.pixelWidth, cam.pixelHeight)) return;
+        if (!pathTracer.TryBuildScene(provider.voxelElements, provider.materialElements,
                                SVOBuilder.VoxelWorldSize)) return;
 
-        dxrWarmupDone = true;
-        Debug.Log("[CameraRender] DXR 预热完成：进入 PathTracing 时第 1 帧即走 DXR");
-    }
-
-    /// <summary>确保 G-Buffer RT 和 Lighting RT 与屏幕分辨率一致，变化时重建。</summary>
-    void EnsureRTs()
-    {
-        if (cam == null) return;
-        int w = cam.pixelWidth;
-        int h = cam.pixelHeight;
-        if (w <= 0 || h <= 0) return;
-
-        if (gBufferAlbedo != null && gBufferAlbedo.width == w && gBufferAlbedo.height == h)
-            return;
-
-        ReleaseRTs();
-
-        // SVO GBuffer RTs（由 compute shader 写入，不需要深度缓冲）
-        gBufferAlbedo = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32);
-        gBufferAlbedo.name = "SVO_GBuffer_Albedo";
-        gBufferAlbedo.filterMode = FilterMode.Point;
-        gBufferAlbedo.enableRandomWrite = true;
-        gBufferAlbedo.Create();
-
-        gBufferNormal = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf);
-        gBufferNormal.name = "SVO_GBuffer_Normal";
-        gBufferNormal.filterMode = FilterMode.Point;
-        gBufferNormal.enableRandomWrite = true;
-        gBufferNormal.Create();
-
-        gBufferWorldPos = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf);
-        gBufferWorldPos.name = "SVO_GBuffer_WorldPos";
-        gBufferWorldPos.filterMode = FilterMode.Point;
-        gBufferWorldPos.enableRandomWrite = true;
-        gBufferWorldPos.Create();
-
-        // Lighting 输出 RT
-        lightingRT = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBFloat);
-        lightingRT.name = "Lighting_Result";
-        lightingRT.filterMode = FilterMode.Point;
-        lightingRT.enableRandomWrite = true;
-        lightingRT.Create();
-    }
-
-    /// <summary>释放所有 G-Buffer RT。</summary>
-    void ReleaseRTs()
-    {
-        ReleaseRT(ref gBufferAlbedo);
-        ReleaseRT(ref gBufferNormal);
-        ReleaseRT(ref gBufferWorldPos);
+        pathTracerWarmupDone = true;
+        Debug.Log($"[CameraRender] 光追预热完成（{VoxBackend.Name}）：进入 PathTracing 时第 1 帧即走光追");
     }
 
     static void ReleaseRT(ref RenderTexture rt)
@@ -417,15 +319,15 @@ public class CameraRender : MonoBehaviour
     // ============================================================
     //  插件引用 RT 的延迟释放
     //
-    //  VoxRTPlugin 的 RENDER 与 DLSSPlugin 的 EVALUATE 都把 RT 的原生指针（GetNativeTexturePtr）
-    //  交给原生侧，由插件的命令列表在 GPU 上访问。Unity 的生命周期跟踪不覆盖这条路径：
-    //  一旦 C# 立刻 Release()，上一帧仍在 GPU 上执行的命令列表就会引用已释放的纹理
-    //  → present 报 887a0005，紧接着 Device removed reason 887a0001（DXGI_ERROR_INVALID_CALL）。
+    //  插件的 RENDER 与 DLSS 的 EVALUATE 都把 RT 的原生指针（GetNativeTexturePtr）
+    //  交给原生侧，由插件的命令缓冲在 GPU 上访问。Unity 的生命周期跟踪不覆盖这条路径：
+    //  一旦 C# 立刻 Release()，上一帧仍在 GPU 上执行的命令缓冲就会引用已释放的图象
+    //  → present 报错，紧接着 VK_ERROR_DEVICE_LOST（设备丢失，无法恢复）。
     //
     //  典型触发：DLSS 首次进入 FeatureReady 时内部渲染分辨率从全分辨率降到档位尺寸
-    //  （1920x1080 → 640x360），pathTracingRT 随之重建，而 DXR 上一帧刚往旧 RT 写过。
+    //  （1920x1080 → 640x360），pathTracingRT 随之重建，而光追上一帧刚往旧 RT 写过。
     //
-    //  插件最多同时有 4 条命令列表在飞（VoxRTPlugin.CmdSlot 四槽自旋等帧围栏），这里留 2 倍余量。
+    //  插件最多同时有 4 条自有命令缓冲在飞（cmd slot 自旋等帧围栏），这里留 2 倍余量。
     // ============================================================
     private const int RetiredRTFrames = 8;
 
@@ -463,127 +365,29 @@ public class CameraRender : MonoBehaviour
         FlushRetiredRTs();
     }
 
-    /// <summary>查找场景中第一个启用的 Directional Light，设置光照参数。</summary>
-    void SetLightParameters()
-    {
-        Vector3 lightDir  = new Vector3(0.5f, 0.8f, 0.3f).normalized; // 默认方向
-        Vector3 lightColor = new Vector3(1f, 1f, 1f);
-
-        // 遍历所有 Light，找第一个 Directional
-        var lights = FindObjectsOfType<Light>();
-        foreach (var l in lights)
-        {
-            if (l.type == LightType.Directional && l.isActiveAndEnabled)
-            {
-                // 光照方向：指向光源（与 light.forward 相反）
-                lightDir = -l.transform.forward;
-                lightColor = (Vector4)l.color * l.intensity;
-                break;
-            }
-        }
-
-        if (svoLighting != null)
-        {
-            svoLighting.SetVector(LightDirID, lightDir);
-            svoLighting.SetVector(LightColorID, lightColor);
-            svoLighting.SetFloat(AmbientID, ambient);
-        }
-    }
-
     void OnRenderImage(RenderTexture src, RenderTexture dest)
     {
-        if (gBufferAlbedo == null)
-        {
-            Graphics.Blit(src, dest);
-            return;
-        }
+        // DLSS 就绪时展示重建输出；否则展示时域累积结果（回退）
+        RenderTexture presentRT = (dlssState == DLSSInterop.StateFeatureReady && dlssOutputRT != null)
+            ? dlssOutputRT : pathTracingRT;
 
-        if (debugView == DebugView.RayTracing)
-        {
-            // ===== Stage 2: Lighting（计算着色器） =====
-            if (svoLighting == null || lightingRT == null)
-            {
-                Graphics.Blit(src, dest);
-                return;
-            }
+        // 诊断开关（cfg present=1）：强制显示 PT 原始输出，绕开 DLSS。
+        // 目的是把「黑屏」拆成两个互斥的成因：光追根本没写进 pathTracingRT，
+        // 还是光追写了但 NGX 的重建输出（dlssOutputRT）是空的。
+        if (csPresentOverride != 0 && pathTracingRT != null)
+            presentRT = pathTracingRT;
 
-            int kernel = svoLighting.FindKernel("CSMain");
-            if (kernel < 0)
-            {
-                Debug.LogError("[Lighting] 计算着色器找不到 CSMain kernel");
-                Graphics.Blit(src, dest);
-                return;
-            }
-
-            int w = cam.pixelWidth;
-            int h = cam.pixelHeight;
-
-            // G-Buffer 纹理
-            svoLighting.SetTexture(kernel, "_AlbedoTex", gBufferAlbedo);
-            svoLighting.SetTexture(kernel, "_NormalTex", gBufferNormal);
-            svoLighting.SetTexture(kernel, "_WorldPosTex", gBufferWorldPos);
-            svoLighting.SetTexture(kernel, "_LightingResult", lightingRT);
-
-            // 相机参数
-            Matrix4x4 vp = GL.GetGPUProjectionMatrix(cam.projectionMatrix, false) * cam.worldToCameraMatrix;
-            svoLighting.SetMatrix("_InverseVP", vp.inverse);
-            svoLighting.SetVector("_CameraPos", cam.transform.position);
-
-            // 光照参数
-            SetLightParameters();
-
-            // 天空盒
-            Cubemap skyCubemap = null;
-            var skybox = cam.GetComponent<Skybox>();
-            if (skybox != null && skybox.material != null && skybox.material.HasProperty("_Tex"))
-                skyCubemap = skybox.material.GetTexture("_Tex") as Cubemap;
-            if (skyCubemap == null && RenderSettings.skybox != null && RenderSettings.skybox.HasProperty("_Tex"))
-                skyCubemap = RenderSettings.skybox.GetTexture("_Tex") as Cubemap;
-            if (skyCubemap != null)
-            {
-                svoLighting.SetTexture(kernel, "_SkyboxTex", skyCubemap);
-                svoLighting.SetFloat("_HasSkyCube", 1.0f);
-            }
-            else
-            {
-                svoLighting.SetFloat("_HasSkyCube", 0.0f);
-            }
-            svoLighting.SetVector("_SkyColor", new Vector3(0.15f, 0.25f, 0.85f));
-
-            // 调度
-            uint tgX, tgY, tgZ;
-            svoLighting.GetKernelThreadGroupSizes(kernel, out tgX, out tgY, out tgZ);
-            svoLighting.Dispatch(kernel, Mathf.CeilToInt(w / (float)tgX), Mathf.CeilToInt(h / (float)tgY), 1);
-
-            Graphics.Blit(lightingRT, dest);
-        }
-        else if (debugView == DebugView.PathTracing)
-        {
-            // DLSS 就绪时展示重建输出；否则展示时域累积结果（回退）
-            RenderTexture presentRT = (dlssState == DLSSInterop.StateFeatureReady && dlssOutputRT != null)
-                ? dlssOutputRT : pathTracingRT;
-
-            // 诊断开关（cfg present=1）：强制显示 PT 原始输出，绕开 DLSS。
-            // 目的是把「黑屏」拆成两个互斥的成因：DXR 根本没写进 pathTracingRT，
-            // 还是 DXR 写了但 NGX 的重建输出（dlssOutputRT）是空的。
-            if (csPresentOverride != 0 && pathTracingRT != null)
-                presentRT = pathTracingRT;
-
-            if (presentRT != null)
-                Graphics.Blit(presentRT, dest);
-            else
-                Graphics.Blit(src, dest);
-        }
+        if (presentRT != null)
+            Graphics.Blit(presentRT, dest);
         else
-        {
             Graphics.Blit(src, dest);
-        }
     }
 
     // ============================================================
     //  运行期诊断开关（可在运行中切换，不必重编/重启）
     //
-    //  配置：<Project>/Assets/Plugins/x86_64/voxrt_diag.cfg（与原生插件共用同一文件）
+    //  配置：<Project>/Assets/Plugins/x86_64/vox_vk.cfg（与原生插件共用同一文件；
+    //  插件只读 level= / dim=，present= 仅 C# 侧用）
     //      present=1  强制显示 pathTracingRT（绕开 DLSS，看 1spp 原始输出）
     //      present=0  按 DLSS 状态自动选择（默认）
     //
@@ -599,7 +403,7 @@ public class CameraRender : MonoBehaviour
         csPresentOverride = 0;
         try
         {
-            string path = Path.Combine(Application.dataPath, "Plugins/x86_64/voxrt_diag.cfg");
+            string path = Path.Combine(Application.dataPath, "Plugins/x86_64/vox_vk.cfg");
             if (!File.Exists(path)) return;
             foreach (string line in File.ReadAllLines(path))
             {
@@ -623,44 +427,9 @@ public class CameraRender : MonoBehaviour
         sunCacheAge = SunCacheFrames;   // 下一次取光照参数时强制重查（光照可能已变化）
     }
 
-    /// <summary>调度 SVO GBuffer 计算着色器（Stage 1：几何阶段）。</summary>
-    void DispatchSVOGBuffer()
-    {
-        if (svoGBuffer == null || cam == null) return;
-
-        int w = cam.pixelWidth;
-        int h = cam.pixelHeight;
-        if (w <= 0 || h <= 0) return;
-
-        int kernel = svoGBuffer.FindKernel("CSMain");
-        if (kernel < 0)
-        {
-            Debug.LogError("[SVO_GBuffer] 计算着色器找不到 CSMain kernel");
-            return;
-        }
-
-        try
-        {
-            Matrix4x4 vp = GL.GetGPUProjectionMatrix(cam.projectionMatrix, false) * cam.worldToCameraMatrix;
-            svoGBuffer.SetMatrix("_InverseVP", vp.inverse);
-            svoGBuffer.SetVector("_CameraPos", cam.transform.position);
-            svoGBuffer.SetTexture(kernel, "_GBufferAlbedo", gBufferAlbedo);
-            svoGBuffer.SetTexture(kernel, "_GBufferNormal", gBufferNormal);
-            svoGBuffer.SetTexture(kernel, "_GBufferWorldPos", gBufferWorldPos);
-
-            uint tgX, tgY, tgZ;
-            svoGBuffer.GetKernelThreadGroupSizes(kernel, out tgX, out tgY, out tgZ);
-            svoGBuffer.Dispatch(kernel, Mathf.CeilToInt(w / (float)tgX), Mathf.CeilToInt(h / (float)tgY), 1);
-        }
-        catch (System.Exception ex)
-        {
-            Debug.LogError($"[SVO_GBuffer] 计算着色器调度失败: {ex.Message}");
-        }
-    }
-
     /// <summary>
     /// 在 OnPreRender 中调度路径追踪，渲染到 pathTracingRT。
-    /// 后端分派：DXR 优先（Auto/DXR），任一步失败自动回退到下方的 SVO_PathTracing.compute 实现。
+    /// 后端分派：光追优先（Auto/RayTracing），任一步失败自动回退到下方的 SVO_PathTracing.compute 实现。
     /// 共享前置（DLSS 状态机 / RT 尺寸 / jitter / 光照采集 / 累积帧计数）两后端完全一致。
     /// </summary>
     void DispatchSVOPathTracingPre()
@@ -671,10 +440,10 @@ public class CameraRender : MonoBehaviour
         int h = cam.pixelHeight;
         if (w <= 0 || h <= 0) return;
 
-        // compute 后端需要 CSMain；DXR 后端不依赖计算着色器（未拖入 svoPathTracing 也能跑）
-        bool dxrEligible = pathTracingBackend != PathTracingBackend.Compute;
+        // compute 后端需要 CSMain；光追后端不依赖计算着色器（未拖入 svoPathTracing 也能跑）
+        bool rtEligible = pathTracingBackend != PathTracingBackend.Compute;
         int kernel = (svoPathTracing != null) ? svoPathTracing.FindKernel("CSMain") : -1;
-        if (!dxrEligible)
+        if (!rtEligible)
         {
             if (svoPathTracing == null) return;
             if (kernel < 0)
@@ -702,7 +471,7 @@ public class CameraRender : MonoBehaviour
         if (pathTracingRT == null || pathTracingRT.width != renderW || pathTracingRT.height != renderH)
         {
             resolutionChanged = true;
-            // ⚠ 不能立即 Release：DXR 的 RENDER 与 NGX 的 EVALUATE 都通过原生指针跨帧引用这张 RT，
+            // ⚠ 不能立即 Release：光追的 RENDER 与 NGX 的 EVALUATE 都通过原生指针跨帧引用这张 RT，
             //   上一帧仍在 GPU 上执行的命令列表会引用已释放资源 → present 887a0005 + Device removed 887a0001
             RetireAndClear(ref pathTracingRT);
             pathTracingRT = new RenderTexture(renderW, renderH, 0, RenderTextureFormat.ARGBFloat);
@@ -719,18 +488,18 @@ public class CameraRender : MonoBehaviour
         if (useDLSS) EnsureDLSSRTs(renderW, renderH, w, h);
         // ⚠ 引导面 RT 的原生指针必须非零：为 0 时 C++ 侧无法把它当 UAV 绑定，
         //   旧实现会 fallback 到颜色 RT，使 RWTexture2D<float2> 绑到 RGBA32F 上。
-        //   普通 D3D12 调试层不校验 shader 级格式匹配，不报错但硬件直接 DEVICE_HUNG。
+        //   Vulkan 校验层默认不查 shader 级格式匹配，不报错但硬件直接 DEVICE_HUNG。
         if (useDLSS && (motionVectorRT == null || motionVectorRT.GetNativeTexturePtr() == IntPtr.Zero ||
                         depthRT == null || depthRT.GetNativeTexturePtr() == IntPtr.Zero))
         {
-            Debug.LogWarning("[DXR] 引导面 RT 原生指针为空 → 本帧回退非 DLSS 路径");
+            Debug.LogWarning("[RT] 引导面 RT 原生指针为空 → 本帧回退非 DLSS 路径");
             useRR = useSR = useDLSS = false;
         }
         if (useRR && (diffuseAlbedoRT == null || diffuseAlbedoRT.GetNativeTexturePtr() == IntPtr.Zero ||
                       specularAlbedoRT == null || specularAlbedoRT.GetNativeTexturePtr() == IntPtr.Zero ||
                       normalRoughnessRT == null || normalRoughnessRT.GetNativeTexturePtr() == IntPtr.Zero))
         {
-            Debug.LogWarning("[DXR] RR 引导面 RT 原生指针为空 → 本帧关闭 RR 引导面写入");
+            Debug.LogWarning("[RT] RR 引导面 RT 原生指针为空 → 本帧关闭 RR 引导面写入");
             useRR = false;
         }
 
@@ -773,14 +542,14 @@ public class CameraRender : MonoBehaviour
         }
         haltonIndex++;
 
-        // ---- DXR 后端：共享前置已全部就绪，单条 CB 内完成 [UPDATE_VOXELS]+[RENDER]+[DLSS evaluate] ----
-        if (dxrEligible && DispatchDXRPathTracing(renderW, renderH, useDLSS, useRR,
+        // ---- 光追后端：共享前置已全部就绪，单条 CB 内完成 [UPDATE_VOXELS]+[RENDER]+[DLSS evaluate] ----
+        if (rtEligible && DispatchPathTracing(renderW, renderH, useDLSS, useRR,
                 jx, jy, projMatrix, currentProj, sunDir, sunColor, hasSun))
         {
             return;
         }
 
-        // 走到这里 = DXR 不可用（或档位为 Compute）→ 恢复 Unity 场景渲染并回退 compute 实现
+        // 走到这里 = 光追不可用（或档位为 Compute）→ 恢复 Unity 场景渲染并回退 compute 实现
         SetUnitySceneSuppressed(false);
         if (svoPathTracing == null || kernel < 0) return;
 
@@ -810,7 +579,7 @@ public class CameraRender : MonoBehaviour
                 svoPathTracing.SetTexture(kernel, "_NormalRoughnessRT", normalRoughnessRT);
             }
 
-            // 天空盒（与 DXR 分支共用同一解析：支持 Skybox/Cubemap 与 Skybox/6 Sided；
+            // 天空盒（与光追分支共用同一解析：支持 Skybox/Cubemap 与 Skybox/6 Sided；
             // 解析不到时退回 skySolidColor，不再用硬编码亮色 —— 那会把全黑天空盒变成全白）
             Vector3 skyColor = new Vector3(skySolidColor.r, skySolidColor.g, skySolidColor.b);
             Cubemap skyCubemap = ResolveSkyCubemap();
@@ -854,26 +623,26 @@ public class CameraRender : MonoBehaviour
     }
 
     // ============================================================
-    //  DXR 后端（VoxRTPlugin.dll）
+    //  光追后端（VoxVkPlugin.dll）
     //  原则：任何一步失败都返回 false → 调用方自动回退 compute，不抛异常不崩溃
     // ============================================================
 
     /// <summary>
-    /// DXR 后端单帧提交：把 [UPDATE_VOXELS] + [RENDER] + DLSS evaluate 合并到同一条 CommandBuffer。
-    /// 返回 true = 本帧已由 DXR 渲染；false = 调用方回退 compute 分支。
+    /// 光追后端单帧提交：把 [UPDATE_VOXELS] + [RENDER] + DLSS evaluate 合并到同一条 CommandBuffer。
+    /// 返回 true = 本帧已由光追渲染；false = 调用方回退 compute 分支。
     /// 参数全部来自 DispatchSVOPathTracingPre 已算好的共享前置状态（保证两后端输入逐字段一致，方便对拍）。
     /// </summary>
-    bool DispatchDXRPathTracing(int renderW, int renderH, bool useDLSS, bool useRR,
+    bool DispatchPathTracing(int renderW, int renderH, bool useDLSS, bool useRR,
                                 float jx, float jy, Matrix4x4 jitteredProj, Matrix4x4 plainProj,
                                 Vector3 sunDir, Vector3 sunColor, bool hasSun)
     {
-        if (dxr == null || dxr.IsUnavailable || pathTracingRT == null) return false;
+        if (pathTracer == null || pathTracer.IsUnavailable || pathTracingRT == null) return false;
 
         // ---- 初始化 / 场景构建状态机（各自只发一次事件，当帧返回 false 回退 compute）----
-        if (!dxr.TryInitialize(cam.pixelWidth, cam.pixelHeight)) return false;
+        if (!pathTracer.TryInitialize(cam.pixelWidth, cam.pixelHeight)) return false;
         var provider = VoxDataProvider.Instance;
         if (provider == null) return false;
-        if (!dxr.TryBuildScene(provider.voxelElements, provider.materialElements, SVOBuilder.VoxelWorldSize))
+        if (!pathTracer.TryBuildScene(provider.voxelElements, provider.materialElements, SVOBuilder.VoxelWorldSize))
             return false;
 
         // ---- 天空盒（与 compute 分支共用同一解析：Skybox/Cubemap 与 Skybox/6 Sided 均可；
@@ -884,7 +653,7 @@ public class CameraRender : MonoBehaviour
         Matrix4x4 viewToClip = GL.GetGPUProjectionMatrix(jitteredProj, false);
         Matrix4x4 vp = viewToClip * cam.worldToCameraMatrix;
 
-        var p = new DXRPathTracer.RenderParams
+        var p = new VoxPathTracer.RenderParams
         {
             width = renderW,
             height = renderH,
@@ -892,7 +661,7 @@ public class CameraRender : MonoBehaviour
             frameIndex = pathTracingFrameCount,
             reset = pathTracingFrameCount == 0,
             // SR/RR 都需要 MV + 深度；RR 额外写三张引导面
-            guideMask = (useDLSS ? DXRInterop.GuideMotionDepth : 0) | (useRR ? DXRInterop.GuideRR : 0),
+            guideMask = (useDLSS ? VoxRTInterop.GuideMotionDepth : 0) | (useRR ? VoxRTInterop.GuideRR : 0),
             invVP = vp.inverse,
             curVP = vp,
             prevVP = prevJitteredVP,
@@ -916,12 +685,12 @@ public class CameraRender : MonoBehaviour
         bool submitted;
         try
         {
-            submitted = dxr.SubmitRender(cb, p);
+            submitted = pathTracer.SubmitRender(cb, p);
         }
         catch (Exception ex)
         {
             cb.Dispose();
-            Debug.LogWarning("[DXRPathTracer] SubmitRender 异常: " + ex.Message);
+            Debug.LogWarning("[VoxPathTracer] SubmitRender 异常: " + ex.Message);
             return false;
         }
 
@@ -931,7 +700,7 @@ public class CameraRender : MonoBehaviour
             return false;
         }
 
-        // ---- DLSS evaluate：严格追加在同一 CB 内、DXR 之后 ----
+        // ---- DLSS evaluate：严格追加在同一 CB 内、光追之后 ----
         // RR 的 W2V/V2C 必须不含抖动（抖动由 InJitterOffset 单独传入），与 compute 分支同约定
         if (useDLSS)
             IssueDLSSEvaluate(renderW, renderH, jx, jy, GL.GetGPUProjectionMatrix(plainProj, false), cb);
@@ -988,7 +757,7 @@ public class CameraRender : MonoBehaviour
     // ⚠ 旧实现只认 _Tex，且解析不到时用硬编码的 (1.5, 2.0, 3.0) 作兜底天空色。
     //   后果：用户把 Lighting 面板的天空盒换成 Skybox/6 Sided（或任何非 Cubemap 材质）后，
     //   _Tex 不存在 → 走兜底色 → 线性 1.5/2/3 经 gamma 上屏就是一片全白，
-    //   且 compute / DXR 两个后端同时命中（两处各自硬编码了同一个值）。
+    //   且 compute / 光追两个后端同时命中（两处各自硬编码了同一个值）。
     private Cubemap  skyCubeCache;
     private Material skyCubeCacheSrc;     // 缓存对应的源材质（换材质则重建）
     private int      skyCubeCacheTexId;   // 正面贴图 instanceID（换图则重建）
@@ -1103,9 +872,9 @@ public class CameraRender : MonoBehaviour
     }
 
     /// <summary>
-    /// DXR 渲染时抑制 Unity 自身的场景渲染（cullingMask=0 + 关闭相机 Skybox）。
-    /// 幂等；suppressUnitySceneRender 关闭时永不抑制。只在 DXR 真正接管画面后才生效，
-    /// 避免 compute 回退路径因 gBufferAlbedo 失效而黑屏。
+    /// 光追渲染时抑制 Unity 自身的场景渲染（cullingMask=0 + 关闭相机 Skybox）。
+    /// 幂等；suppressUnitySceneRender 关闭时永不抑制。只在光追真正接管画面后才生效，
+    /// 避免 compute 回退路径因 pathTracingRT 未就绪而黑屏。
     /// </summary>
     void SetUnitySceneSuppressed(bool suppress)
     {
@@ -1138,13 +907,13 @@ public class CameraRender : MonoBehaviour
     /// </summary>
     public void NotifyVoxelRemoved(Vector3Int scenePos, int matIndex = -1)
     {
-        if (dxr != null) dxr.NotifyVoxelRemoved(scenePos, matIndex);
+        if (pathTracer != null) pathTracer.NotifyVoxelRemoved(scenePos, matIndex);
     }
 
     /// <summary>SVOBuilder 体素删除事件转发（只累积增量，下一帧随 UPDATE_VOXELS 一次性发出）。</summary>
     void OnVoxelRemoved(Vector3Int scenePos, int matIndex)
     {
-        if (dxr != null) dxr.NotifyVoxelRemoved(scenePos, matIndex);
+        if (pathTracer != null) pathTracer.NotifyVoxelRemoved(scenePos, matIndex);
     }
 
     // ============================================================
@@ -1184,6 +953,26 @@ public class CameraRender : MonoBehaviour
         }
 
         dlssState = SafeGetDLSSState();
+
+        // 2a. RR 创建失败 → 永久降级 SR 重试一次。
+        //     Auto 模式的文档行为是“优先 RR，不可用自动降级 SR”，但旧实现只看能力位，
+        //     而能力位并不代表 CreateFeature 一定成功（实测 Vulkan 下 RR 报
+        //     INVALID_PARAMETER）。不补这一步，DLSS 会整体回退到无 DLSS。
+        if (dlssState == DLSSInterop.StateFeatureFailed &&
+            dlssActiveMode == DLSSInterop.ModeRR && !dlssRRBlocked)
+        {
+            dlssRRBlocked      = true;
+            dlssCreatePending  = false;
+            dlssCreatedQuality = int.MinValue;   // 让 paramsChanged 成立
+            dlssCreatedOutW    = 0;
+            dlssCreatedOutH    = 0;
+            dlssFailedLogged   = false;
+            Debug.LogWarning("[DLSS] RR 创建失败 → 永久降级 SR 重试：" +
+                             DLSSInterop.GetLastMessageManaged());
+            // 当作 INIT_SUCCEEDED 继续往下走：ResolveDLSSMode 会因 dlssRRBlocked 选 SR，
+            // 随后 IssueDLSSCreate 重新 CREATE 一次。
+            dlssState = DLSSInterop.StateInitSucceeded;
+        }
 
         // 2. 失败 → 提示一次，之后静默回退（useDLSS 判定已排除）
         if (dlssState < 0)
@@ -1257,8 +1046,8 @@ public class CameraRender : MonoBehaviour
             Graphics.ExecuteCommandBuffer(cb);
             cb.Dispose();
         }
-        catch (DllNotFoundException)        { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] DLSSPlugin.dll 未找到 → 回退时域累积"); }
-        catch (EntryPointNotFoundException) { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] DLSSPlugin 导出符号不匹配 → 回退时域累积"); }
+        catch (DllNotFoundException)        { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] VoxVkPlugin.dll 未找到 → 回退时域累积"); }
+        catch (EntryPointNotFoundException) { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] VoxVkPlugin 导出符号不匹配 → 回退时域累积"); }
         catch (Exception ex)                { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] 初始化异常: " + ex.Message); }
     }
 
@@ -1359,7 +1148,7 @@ public class CameraRender : MonoBehaviour
             DLSSInterop.WriteStruct(dlssEvalBufs[idx], ref eval);
         dlssEvalBufIdx = idx;
 
-        // externalCb != null：调用方把事件并入自己那条 CB（DXR 路径要求 DXR 与 evaluate 同 CB 严格保序）
+        // externalCb != null：调用方把事件并入自己那条 CB（光追路径要求 RENDER 与 evaluate 同 CB 严格保序）
         if (externalCb != null)
         {
             DLSSInterop.IssuePluginEvent(externalCb, DLSSInterop.EventEvaluate, dlssEvalBufs[dlssEvalBufIdx]);
@@ -1448,11 +1237,18 @@ public class CameraRender : MonoBehaviour
         int want = (dlssMode == DLSSMode.SuperResolution) ? DLSSInterop.ModeSR : DLSSInterop.ModeRR;
         if (want == DLSSInterop.ModeRR)
         {
-            int av = DLSSInterop.DLSS_RRAvailable();
-            if (av != 1)
+            if (dlssRRBlocked)
             {
-                want = DLSSInterop.ModeSR;
-                Debug.LogWarning($"[DLSS] RR 不可用(DLSS_RRAvailable={av}，驱动过旧或非 RTX)→ 使用 SR");
+                want = DLSSInterop.ModeSR;   // 已经实测过 RR 建不起来，不再重试
+            }
+            else
+            {
+                int av = DLSSInterop.DLSS_RRAvailable();
+                if (av != 1)
+                {
+                    want = DLSSInterop.ModeSR;
+                    Debug.LogWarning($"[DLSS] RR 不可用(DLSS_RRAvailable={av}，驱动过旧或非 RTX)→ 使用 SR");
+                }
             }
         }
         dlssActiveMode = want;

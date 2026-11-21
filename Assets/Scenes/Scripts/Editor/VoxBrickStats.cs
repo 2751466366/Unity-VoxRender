@@ -18,7 +18,7 @@ using UnityEngine.Rendering;
 ///
 /// 报告写到工程根目录下的 docs/砖化统计报告_&lt;yyyyMMdd_HHmmss&gt;.md。
 /// 另附能力探测：插件尚未 INIT 时会主动发一次 INIT（读完后立即 SHUTDOWN 复位），
-/// 因此编辑器中不进 Play 也能确认 DXR 是否可用；DLL 不存在时只提示，不抛异常。
+/// 因此编辑器中不进 Play 也能确认光追是否可用；DLL 不存在时只提示，不抛异常。
 /// </summary>
 public static class VoxBrickStats
 {
@@ -39,7 +39,7 @@ public static class VoxBrickStats
     private struct BrickStat
     {
         public int  brickSize;
-        public long brickCount;      // 非空砖数（= DXR primitive 数）
+        public long brickCount;      // 非空砖数（= BLAS primitive 数）
         public long fullBricks;      // 砖内体素填满（brickSize³ 全满）
         public long uniformBricks;   // 材质唯一
         public long solidUniform;    // 全满且单材质（IS 最强快速路径）
@@ -100,7 +100,7 @@ public static class VoxBrickStats
             EditorUtility.DisplayProgressBar("砖化统计", "统计表面体素…", 0.85f);
             long surface = CountSurfaceVoxels(voxels, kSurfaceBrickSize);
 
-            EditorUtility.DisplayProgressBar("砖化统计", "探测 DXR 能力…", 0.95f);
+            EditorUtility.DisplayProgressBar("砖化统计", "探测光追能力…", 0.95f);
             string capability = ProbeCapability();
 
             string report = BuildReport(voxels, total, min, max, stats, surface, capability, provider);
@@ -122,12 +122,12 @@ public static class VoxBrickStats
         }
     }
 
-    [MenuItem("Tools/VoxRender/DXR Capability Probe", priority = 101)]
+    [MenuItem("Tools/VoxRender/RT Capability Probe", priority = 101)]
     static void RunCapabilityProbe()
     {
         string result = ProbeCapability();
-        Debug.Log("[VoxBrickStats] DXR 能力探测: " + result);
-        EditorUtility.DisplayDialog("DXR 能力探测", result, "确定");
+        Debug.Log("[VoxBrickStats] 光追能力探测: " + result);
+        EditorUtility.DisplayDialog("光追能力探测", result, "确定");
     }
 
     // ============================================================
@@ -304,7 +304,7 @@ public static class VoxBrickStats
         foreach (var s in stats)
         {
             double avg = s.brickCount > 0 ? s.occupiedCells / (double)s.brickCount : 0.0;
-            long aabbBytes = s.brickCount * 24;                    // D3D12_RAYTRACING_AABB = 6 float
+            long aabbBytes = s.brickCount * 24;                    // 一个 AABB = 6 float（min + max）
             long blasBytes = s.brickCount * 88;                    // 24B AABB + ~64B BVH 节点（经验值）
             sb.AppendLine($"| {s.brickSize}³ | {s.brickCount:N0} | {s.fullBricks:N0} | " +
                           $"{(s.brickCount > 0 ? s.fullBricks / (double)s.brickCount : 0.0):P1} | " +
@@ -314,7 +314,7 @@ public static class VoxBrickStats
         }
         sb.AppendLine();
         sb.AppendLine("说明：BLAS 估算 = 砖数 × 88B（24B AABB + 约 64B BVH 节点），仅用于量级判断，");
-        sb.AppendLine("实测以插件 BUILD_SCENE 日志里 `GetRaytracingAccelerationStructurePrebuildInfo` 的结果为准。");
+        sb.AppendLine("实测以插件 BUILD_SCENE 日志里 `vkGetAccelerationStructureBuildSizesKHR` 的结果为准。");
         sb.AppendLine();
 
         // chunk 统计（按 VOXRT_CHUNK_SIZE = 64）
@@ -335,7 +335,7 @@ public static class VoxBrickStats
         sb.AppendLine($"| TLAS instance 描述体量 | {ToMB(chunkSet.Count * 64L)}（64B/instance） |");
         sb.AppendLine();
 
-        sb.AppendLine("## 4. DXR 能力探测");
+        sb.AppendLine("## 4. 光追能力探测");
         sb.AppendLine();
         sb.AppendLine("```");
         sb.AppendLine(capability);
@@ -345,8 +345,8 @@ public static class VoxBrickStats
         sb.AppendLine("## 5. 结论提示");
         sb.AppendLine();
         sb.AppendLine("- 选砖尺寸时优先看 **全满砖占比**（IS 一次 slab 直接 ReportHit 的最快路径）与 **非空砖数**（primitive 数）；");
-        sb.AppendLine("- primitive 数直接决定 BLAS 体量与构建时间，超过 `VOXRT_MAX_BRICKS_FOR_DXR`(4,000,000) 时插件会拒绝构建并回退 compute；");
-        sb.AppendLine("- 改 `VOXRT_BRICK_SIZE` 时必须同步改 `voxel_common.hlsli` 的 `VOXRT_DDA_MAX_STEPS`（8 → 24，16 → 48）与 `VoxRTPluginAPI.h` / `DXRInterop.cs` 里的常量。");
+        sb.AppendLine("- primitive 数直接决定 BLAS 体量与构建时间，超过 `VOXRT_MAX_BRICKS`(4,000,000) 时插件会拒绝构建并回退 compute；");
+        sb.AppendLine("- 改 `VOXRT_BRICK_SIZE` 时必须同步改 `voxel_common.hlsli` 的 `VOXRT_DDA_MAX_STEPS`（8 → 24，16 → 48）与 `VoxRTPluginAPI.h` / `VoxRTInterop.cs` 里的常量。");
         return sb.ToString();
     }
 
@@ -366,40 +366,41 @@ public static class VoxBrickStats
 
     /// <summary>
     /// 能力探测。插件尚未 INIT 时主动发一次 INIT（读完后立即 SHUTDOWN 复位），
-    /// 这样在编辑器中不必进 Play 也能确认 DXR 是否可用；失败原因取自 RT_GetLastMessage。
-    /// 必须复位：否则残留的 INIT_FAILED 会让 Play 首帧的 DXRPathTracer 直接判定不可用。
+    /// 这样在编辑器中不必进 Play 也能确认光追是否可用；失败原因取自 RT_GetLastMessage。
+    /// 必须复位：否则残留的 INIT_FAILED 会让 Play 首帧的 VoxPathTracer 直接判定不可用。
     /// </summary>
     private static string ProbeCapability()
     {
         try
         {
-            int state = DXRInterop.RT_GetState();
+            int state = VoxRTInterop.RT_GetState();
             string tempError = null;
 
-            if (state == DXRInterop.StateNotInitialized)
+            if (state == VoxRTInterop.StateNotInitialized)
             {
-                IssueRawEvent(DXRInterop.EventInit);
+                IssueRawEvent(VoxRTInterop.EventInit);
                 try
                 {
-                    state = DXRInterop.RT_GetState();
-                    if (state < 0) tempError = DXRInterop.GetLastMessageManaged();
+                    state = VoxRTInterop.RT_GetState();
+                    if (state < 0) tempError = VoxRTInterop.GetLastMessageManaged();
                 }
                 finally
                 {
-                    IssueRawEvent(DXRInterop.EventShutdown);   // 释放探针创建的资源，状态回 NOT_INITIALIZED
+                    IssueRawEvent(VoxRTInterop.EventShutdown);   // 释放探针创建的资源，状态回 NOT_INITIALIZED
                 }
             }
 
             if (state < 0)
             {
                 return $"初始化失败 state={StateName(state)}\n{tempError}\n\n" +
-                       "常见原因：图形 API 不是 D3D12（Player Settings 里需只留 Direct3D12）、" +
-                       "显卡/驱动不支持 DXR、voxel_pathtracing.dxil 缺失或未签名。";
+                       $"常见原因：当前图形 API={SystemInfo.graphicsDeviceType}（需 Vulkan 或 Direct3D12）、" +
+                       "显卡/驱动不支持硬件光追、" +
+                       $"{VoxBackend.ShaderBinaryName} 缺失或未签名。";
             }
 
-            DXRInterop.Capability cap;
-            if (DXRInterop.RT_GetCapability(out cap) != 0)
-                return $"能力查询失败（state={StateName(state)}）：{DXRInterop.GetLastMessageManaged()}";
+            VoxRTInterop.Capability cap;
+            if (VoxRTInterop.RT_GetCapability(out cap) != 0)
+                return $"能力查询失败（state={StateName(state)}）：{VoxRTInterop.GetLastMessageManaged()}";
 
             var sb = new StringBuilder();
             sb.AppendLine($"state              = {StateName(state)}（探针已自动复位）");
@@ -424,12 +425,12 @@ public static class VoxBrickStats
 
     /// <summary>
     /// 直接向渲染线程提交一条插件事件。data 传 null = 插件默认参数
-    /// （HandleInit 已做 null 容错：null 表示 DXIL 取 DLL 同目录）。
+    /// （HandleInit 已做 null 容错：null 表示 SPIR-V 取 DLL 同目录）。
     /// </summary>
     private static void IssueRawEvent(int eventId)
     {
         var cb = new CommandBuffer { name = "VoxRT Probe" };
-        DXRInterop.IssuePluginEvent(cb, eventId, IntPtr.Zero);
+        VoxRTInterop.IssuePluginEvent(cb, eventId, IntPtr.Zero);
         Graphics.ExecuteCommandBuffer(cb);
         cb.Dispose();
     }
@@ -438,12 +439,12 @@ public static class VoxBrickStats
     {
         switch (state)
         {
-            case DXRInterop.StateNotInitialized: return "NOT_INITIALIZED";
-            case DXRInterop.StateInitSucceeded:  return "INIT_SUCCEEDED";
-            case DXRInterop.StateReady:          return "READY";
-            case DXRInterop.StateInitFailed:     return "INIT_FAILED";
-            case DXRInterop.StateSceneFailed:    return "SCENE_FAILED";
-            case DXRInterop.StateDeviceLost:     return "DEVICE_LOST";
+            case VoxRTInterop.StateNotInitialized: return "NOT_INITIALIZED";
+            case VoxRTInterop.StateInitSucceeded:  return "INIT_SUCCEEDED";
+            case VoxRTInterop.StateReady:          return "READY";
+            case VoxRTInterop.StateInitFailed:     return "INIT_FAILED";
+            case VoxRTInterop.StateSceneFailed:    return "SCENE_FAILED";
+            case VoxRTInterop.StateDeviceLost:     return "DEVICE_LOST";
             default:                             return $"UNKNOWN({state})";
         }
     }

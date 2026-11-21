@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VoxVkPlugin — Unity 原生插件(Vulkan 体素路径追踪 + NGX Vulkan DLSS)
+  构建: msbuild VoxVkPlugin.vcxproj /p:Configuration=Release /p:Platform=x64
+  产物: build\x64\Release\VoxVkPlugin.dll → 手动拷贝到 Assets/Plugins/x86_64/
+
+  说明:
+    - Unity 头文件：IUnityInterface.h / IUnityGraphics.h / IUnityGraphicsVulkan.h
+      全部在 UnityHeadersVk（从 Unity 2022.3.62f3c1 PluginAPI 拷入，不引用外部目录）
+    - 不静态链接 dxcompiler：voxel_pathtracing.spv 由 build_shaders.ps1 离线编译
+    - VK_NO_PROTOTYPES：全部 Vulkan 入口经拦截层的 GIPA/GDPA 取，
+      vulkan-1.lib 仅作为兜底（实际无符号引用）
+    - 共享砖化模块 ../VoxRTCommon/VoxSceneBricker.cpp 直接编译进本 DLL
+-->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8B4E1C6D-2F37-4A95-9E18-6C0D3A7F2B51}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>VoxVkPlugin</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+
+  <!-- Vulkan SDK 定位：优先环境变量，回退到本机实测路径 -->
+  <PropertyGroup>
+    <VulkanSdkDir Condition="'$(VULKAN_SDK)'!=''">$(VULKAN_SDK)\</VulkanSdkDir>
+    <VulkanSdkDir Condition="'$(VulkanSdkDir)'==''">C:\VulkanSDK\1.4.328.1\</VulkanSdkDir>
+    <NgxSdkDir>$(ProjectDir)..\..\SDK\DLSS-310.7.0\</NgxSdkDir>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\obj\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>VoxVkPlugin</TargetName>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;VK_NO_PROTOTYPES;NOMINMAX;VOXVK_WITH_NGX=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>src;UnityHeadersVk;..\VoxRTCommon;$(NgxSdkDir)include;$(VulkanSdkDir)Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(VulkanSdkDir)Lib;$(NgxSdkDir)lib\Windows_x86_64\khr\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>vulkan-1.lib;nvsdk_ngx_khr_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>false</SDLCheck>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;VK_NO_PROTOTYPES;NOMINMAX;VOXVK_WITH_NGX=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>src;UnityHeadersVk;..\VoxRTCommon;$(NgxSdkDir)include;$(VulkanSdkDir)Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <AdditionalLibraryDirectories>$(VulkanSdkDir)Lib;$(NgxSdkDir)lib\Windows_x86_64\khr\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>vulkan-1.lib;nvsdk_ngx_khr_s.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ClCompile Include="src\VoxVkPlugin.cpp" />
+    <ClCompile Include="src\VoxVkHook.cpp" />
+    <ClCompile Include="src\VoxVkContext.cpp" />
+    <ClCompile Include="src\VoxVkScene.cpp" />
+    <ClCompile Include="src\VoxVkPipeline.cpp" />
+    <ClCompile Include="src\VoxVkRender.cpp" />
+    <ClCompile Include="src\VoxNgx.cpp" />
+    <ClCompile Include="..\VoxRTCommon\VoxSceneBricker.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\VoxVkHook.h" />
+    <ClInclude Include="src\VoxVkProbe.h" />
+    <ClInclude Include="src\VoxVkShared.h" />
+    <ClInclude Include="src\VoxRTPluginAPI.h" />
+    <ClInclude Include="src\DLSSPluginAPI.h" />
+    <ClInclude Include="..\VoxRTCommon\VoxSceneBricker.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

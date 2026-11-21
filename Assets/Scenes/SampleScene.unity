@@ -390,10 +390,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 21f44afd6d9c0a34e82dbbd3cfa853d9, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  ambient: 0.2
-  debugView: 1
-  svoGBuffer: {fileID: 7200000, guid: 4192a3641dddf42448b830b15e09e027, type: 3}
-  svoLighting: {fileID: 7200000, guid: b83a0f5624ebe83489b10b56e20acf95, type: 3}
   svoPathTracing: {fileID: 7200000, guid: 408e275a38cb6894c88c9ebaf9b44fe1, type: 3}
   maxBounceDepth: 3
   pathTracingBackend: 1

@@ -26,7 +26,7 @@ public class VoxDataProvider : MonoBehaviour
     /// <summary>只读访问资产列表。外部代码不应修改此列表。</summary>
     public IReadOnlyList<VoxAsset> Assets => assets;
 
-    // SVO / DXR 输入：全局扁平数据（所有放置的并集）
+    // SVO / 光追输入：全局扁平数据（所有放置的并集）
     [System.NonSerialized] public List<VoxelElement>    voxelElements    = new List<VoxelElement>();
     [System.NonSerialized] public List<MaterialElement> materialElements = new List<MaterialElement>();
 

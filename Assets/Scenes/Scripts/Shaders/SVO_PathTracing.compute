@@ -1252,7 +1252,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         // DLSS 约定：MV 指向上一帧位置（像素单位）
         _MotionVectorRT[pixel] = (prevUV - curUV) * imageSize;
 
-        // hardware depth：近=0 远=1（Unity D3D12 非反转深度）
+        // hardware depth：近=0 远=1（非反转深度）
         _DepthRT[pixel] = saturate(curClip.z / max(curClip.w, 1e-6f));
 
         #ifdef DLSS_RR

@@ -52,7 +52,7 @@ public class VoxScene : MonoBehaviour
     /// <summary>当前生效的 VoxScene（相机侧据此取 voxelScale）。</summary>
     public static VoxScene Active { get; private set; }
 
-    /// <summary>每次 Bake 自增；CameraRender 据此判断是否需要重建 SVO / DXR 场景。</summary>
+    /// <summary>每次 Bake 自增；CameraRender 据此判断是否需要重建 SVO / 光追场景。</summary>
     public static int BakedVersion { get; private set; }
 
     void Awake()

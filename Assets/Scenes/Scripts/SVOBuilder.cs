@@ -59,7 +59,7 @@ public static class SVOBuilder
     public static float VoxelWorldSize => sScale;
 
     /// <summary>
-    /// 体素删除成功通知（DXR 后端增量更新砖掩码用，避免一次编辑触发整场 BLAS 重建）。
+    /// 体素删除成功通知（光追后端增量更新砖掩码用，避免一次编辑触发整场 BLAS 重建）。
     /// 参数：(场景空间绝对整数体素坐标 = gridCoord + sRootMinInt，删除后该格材质索引 -1)。
     /// 纯追加：不改变 RemoveVoxelAt 的任何既有语义；无订阅者时零开销。
     /// </summary>
@@ -535,7 +535,7 @@ public static class SVOBuilder
             RebuildEmissiveLights(sRootMinInt);
 
         // ---- 5. 通知外部（worldPos 为场景空间绝对坐标，与 VoxelElement.worldPos 同源）----
-        // 订阅方（CameraRender → DXRPathTracer）只累积增量，下一帧随 UPDATE_VOXELS 一次性发出。
+        // 订阅方（CameraRender → VoxPathTracer）只累积增量，下一帧随 UPDATE_VOXELS 一次性发出。
         var onRemoved = VoxelRemoved;
         if (onRemoved != null)
         {

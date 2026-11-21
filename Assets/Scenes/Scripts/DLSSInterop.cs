@@ -3,9 +3,9 @@ using System.Runtime.InteropServices;
 using UnityEngine.Rendering;
 
 /// <summary>
-/// DLSSPlugin.dll 的 P/Invoke 封装。
+/// DLSS 的 P/Invoke 封装 —— 实现固定为 VoxVkPlugin.dll 内置的 NGX Vulkan 后端。
 ///
-/// 契约对齐:NativePlugins/DLSSPlugin/src/DLSSPluginAPI.h
+/// 契约对齐:NativePlugins/VoxVkPlugin/src/DLSSPluginAPI.h
 ///   - 结构体字段顺序/宽度必须与 C++ 完全一致(LayoutKind.Sequential,默认 Pack)
 ///   - GPU 操作(Init/CreateFeature/Evaluate)必须经 CommandBuffer.IssuePluginEventAndData
 ///     在 Unity 渲染线程执行;查询接口(GetState 等)主线程随时可调
@@ -42,7 +42,7 @@ public static class DLSSInterop
     public const int FlagIsHDR         = 1 << 0;
     public const int FlagMVLowRes      = 1 << 1;  // MV 为渲染分辨率(非输出分辨率)
     public const int FlagMVJittered    = 1 << 2;  // 采样位置含子像素抖动
-    public const int FlagDepthInverted = 1 << 3;  // 近=1 远=0(reversed-Z);Unity D3D12 默认非反转,不设
+    public const int FlagDepthInverted = 1 << 3;  // 近=1 远=0(reversed-Z);本项目用非反转深度,不设
 
     // ---- Feature 模式(CreateData.mode)----
     public const int ModeSR = 0;              // DLSS-SR / DLAA
@@ -77,10 +77,10 @@ public static class DLSSInterop
     [StructLayout(LayoutKind.Sequential)]
     public struct EvalData
     {
-        public IntPtr color;           // ID3D12Resource*:低分辨率 HDR 颜色
-        public IntPtr motionVectors;   // ID3D12Resource*:屏幕空间 MV(像素单位)
-        public IntPtr depth;           // ID3D12Resource*:hardware depth [0,1]
-        public IntPtr output;          // ID3D12Resource*:DLSS 输出
+        public IntPtr color;           // VkImage:低分辨率 HDR 颜色 + 共享 memory
+        public IntPtr motionVectors;   // VkImage:屏幕空间 MV(像素单位)
+        public IntPtr depth;           // VkImage:hardware depth [0,1]
+        public IntPtr output;          // VkImage:DLSS 输出
         public float jitterX;          // 子像素抖动(-0.5~0.5,与 shader 相位符号相反)
         public float jitterY;
         public float mvScaleX;         // 0 = 使用默认 1.0
@@ -89,25 +89,26 @@ public static class DLSSInterop
         public uint  subrectHeight;
         public int   reset;            // 非 0 = 丢弃历史(分辨率变化/场景切换)
         // ---- RR 专用（SR 模式忽略;顺序/宽度必须与 C++ DLSSEvalData 一致）----
-        public IntPtr diffuseAlbedo;   // ID3D12Resource*: rgb = diffuse albedo
-        public IntPtr specularAlbedo;  // ID3D12Resource*: rgb = specular F0
-        public IntPtr normals;         // ID3D12Resource*: xyz=世界法线, w=roughness(Packed)
+        public IntPtr diffuseAlbedo;   // VkImage: rgb = diffuse albedo
+        public IntPtr specularAlbedo;  // VkImage: rgb = specular F0
+        public IntPtr normals;         // VkImage: xyz=世界法线, w=roughness(Packed)
         public IntPtr worldToViewMatrix; // 指向 16 float 持久块(渲染线程异步消费)
         public IntPtr viewToClipMatrix;  // 指向 16 float 持久块
         public float  preExposure;     // 0 → 插件侧默认 1.0
         public float  frameTimeDeltaInMsec;
     }
 
-    // ---- C 导出接口 ----
-    [DllImport("DLSSPlugin")] public static extern IntPtr DLSS_GetRenderEventFunc();
-    [DllImport("DLSSPlugin")] public static extern int    DLSS_GetState();
-    [DllImport("DLSSPlugin")] public static extern int    DLSS_GetOptimalSettings(
+    // ========================================================================
+    //  C 导出接口（插件固定为 VoxVkPlugin.dll）
+    // ========================================================================
+    [DllImport("VoxVkPlugin")] public static extern IntPtr DLSS_GetRenderEventFunc();
+    [DllImport("VoxVkPlugin")] public static extern int    DLSS_GetState();
+    [DllImport("VoxVkPlugin")] public static extern int    DLSS_GetOptimalSettings(
         int outputWidth, int outputHeight, int perfQuality,
         out int outOptimalWidth, out int outOptimalHeight);
-    [DllImport("DLSSPlugin")] public static extern IntPtr DLSS_GetLastMessage(); // const char*
-
+    [DllImport("VoxVkPlugin")] public static extern IntPtr DLSS_GetLastMessage(); // const char*
     /// <summary>RR(DLSS-D)可用性:1=可用 / 0=不可用(驱动过旧或非 RTX) / -1=未初始化。</summary>
-    [DllImport("DLSSPlugin")] public static extern int DLSS_RRAvailable();
+    [DllImport("VoxVkPlugin")] public static extern int    DLSS_RRAvailable();
 
     /// <summary>读取插件最近诊断信息(ANSI)。</summary>
     public static string GetLastMessageManaged()
@@ -125,7 +126,9 @@ public static class DLSSInterop
     /// </summary>
     public static void IssuePluginEvent(CommandBuffer cb, int eventId, IntPtr data)
     {
-        cb.IssuePluginEventAndData(DLSS_GetRenderEventFunc(), eventId, data);
+        IntPtr fn = DLSS_GetRenderEventFunc();
+        if (fn == IntPtr.Zero) return;   // 后端 DLL 未部署:静默丢弃,不打断命令流
+        cb.IssuePluginEventAndData(fn, eventId, data);
     }
 
     // ---- 封送辅助 ----
