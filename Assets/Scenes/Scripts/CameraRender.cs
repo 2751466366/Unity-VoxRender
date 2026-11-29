@@ -82,7 +82,7 @@ public class CameraRender : MonoBehaviour
 
     // ---- 光追后端（VoxVkPlugin.dll）----
     private VoxPathTracer pathTracer;
-    private bool pathTracerWarmupDone;              // 预热已完成（或已判定无需预热）
+    private bool startupDone;                       // 启动序列（INIT → CreateFeature → BUILD_SCENE）已完成
 
     // 被原生插件引用过的 RT：延迟释放（原因见 RetireAndClear 上方注释）
     private readonly List<RenderTexture> retiredRTs = new List<RenderTexture>();
@@ -104,6 +104,8 @@ public class CameraRender : MonoBehaviour
     private bool dlssCreatePending = false;   // CREATE 事件已发出
     private bool dlssNeedsReset = false;      // 下一帧 evaluate 带 reset（丢弃历史）
     private bool dlssFailedLogged = false;    // 失败日志只打一次
+    private long dlssInitMs = -1;             // 诊断：上次 NGX INIT 耗时（ms，-1 = 未跑过）
+    private long dlssCreateMs = -1;           // 诊断：上次 CreateFeature 耗时（ms）
 
     /// <summary>
     /// RR 的 CreateFeature 真的失败过。能力位（<c>DLSS_RRAvailable</c>）说 RR 可用的机器，
@@ -158,6 +160,8 @@ public class CameraRender : MonoBehaviour
         // 组件重新启用时允许 DLSS 重新初始化（OnDisable 已发 Shutdown）
         dlssInitAttempted = false;
         dlssFailedLogged = false;
+        dlssInitMs = -1;
+        dlssCreateMs = -1;
 
         // ---- 光追后端：新建状态机 + 订阅体素删除事件（SVOBuilder 仅追加，无订阅者时零开销）----
         // LogBanner 只打一行：确认"当前图形 API → 哪个插件 DLL"，排查时先看这一行。
@@ -165,9 +169,8 @@ public class CameraRender : MonoBehaviour
         pathTracer = new VoxPathTracer();
         SVOBuilder.VoxelRemoved += OnVoxelRemoved;
 
-        // 光追预热：不等用户切到 PathTracing 才开始推 INIT/BUILD_SCENE（那样头两帧必然回退 compute）。
-        // 纯 Compute 后端不需要预热，跳过以省掉 BLAS/TLAS 的内存与构建时间。
-        pathTracerWarmupDone = false;   // 新状态机 = 重新预热（每帧在 OnPreRender 里推进）
+        // 新状态机 = 重新跑一遍启动序列（首帧渲染回调里按顺序一次做完，见 RunStartupSequence）
+        startupDone = false;
     }
 
     void OnDisable()
@@ -188,6 +191,7 @@ public class CameraRender : MonoBehaviour
         }
         SVOBuilder.Release();
         svoBuilt = false;
+        startupDone = false;
 
         if (pathTracingRT != null)
         {
@@ -200,17 +204,27 @@ public class CameraRender : MonoBehaviour
 
     void OnPreRender()
     {
-        TryBuildSVO();
-        FlushRetiredRTs();
+        if (cam == null) return;
 
-        // 预热必须在渲染上下文里推进（原因见 AdvancePathTracerWarmup 注释），不能放协程
-        AdvancePathTracerWarmup();
+        // 启动序列：首帧一次性把初始化按顺序做完（跑完后这里永不进入，初始化不再散在渲染循环里）
+        if (!startupDone)
+        {
+            RunStartupSequence();
+            return;
+        }
+
+        // ---- 运行期维护（只有这三件）----
+        TryBuildSVO();          // VoxScene 重新 Bake → 丢旧 SVO 重建；体素编辑 → 增量下发
+        FlushRetiredRTs();      // 原生插件引用过的 RT 延迟释放
 
         if (svoBuilt) DispatchSVOPathTracingPre();
     }
 
-    /// <summary>检查是否需要构建 SVO：VoxDataProvider 有已加载资产且尚未构建。</summary>
-    void TryBuildSVO()
+    /// <summary>
+    /// 检查是否需要构建 SVO：VoxDataProvider 有已加载资产且尚未构建。
+    /// 返回 true = SVO 已就绪（启动序列据此判断能不能进下一步）。
+    /// </summary>
+    bool TryBuildSVO()
     {
         // VoxScene 重新 Bake 过 → 丢旧 SVO，走完整重建
         int ver = VoxScene.BakedVersion;
@@ -224,16 +238,17 @@ public class CameraRender : MonoBehaviour
             }
         }
 
-        if (svoBuilt) return;
+        if (svoBuilt) return true;
         var provider = VoxDataProvider.Instance;
-        if (provider == null) return;
-        if (provider.voxelElements.Count == 0) return;
+        if (provider == null) return false;
+        if (provider.voxelElements.Count == 0) return false;
 
         SVOBuilder.Build(provider.Assets, ResolveVoxelScale());
         svoBuilt = true;
 
         // 光追后端：标记场景需要重建（插件未就绪/不可用时静默忽略，不影响 svoBuilt）
         if (pathTracer != null) pathTracer.RequestSceneRebuild();
+        return true;
     }
 
     /// <summary>
@@ -253,58 +268,135 @@ public class CameraRender : MonoBehaviour
     }
 
     // ============================================================
-    //  光追预热：在进入 PathTracing 模式之前把插件推到 READY
+    //  启动序列：SVO → 光追 INIT → DLSS INIT/CreateFeature → 光追 BUILD_SCENE
     //
-    //  INIT / BUILD_SCENE 都是「发事件 → 下一帧才读到结果」的异步操作，而两者都与相机
-    //  分辨率无关（RTInitData 只有 shaderPath；BUILD_SCENE 只吃体素数据）。若等用户切到
-    //  PathTracing 才开始推进，前两帧必然回退 compute → 切场景瞬间画面会跳一下。
-    //  这里提前把这两步推完，切过去时第 1 帧就是光追。
+    //  只在**第一个渲染回调**里跑一次，跑完 startupDone = true，此后 OnPreRender 只剩
+    //  「运行期维护 + RENDER」。初始化不再散在渲染循环里，也不再靠跨帧守卫互相让路。
     //
-    //  ⚠ 只能在 OnPreRender 里推进，不能改成协程（Update 阶段）：
-    //    插件要把自己的命令缓冲插在**当前帧 Unity 正在录的**命令流里（AccessQueue 回调
-    //    拿到 Unity 的 VkCommandBuffer，插件在队尾追加并 flush）。在 Update 阶段提交会
-    //    让插件的命令落在 Unity 尚未开始录制的那一帧上：轻则光追结果晚一帧，
-    //    重则与 Unity 自己的 barrier 撞车 → VK_ERROR_DEVICE_LOST。
+    //  为什么落点必须是渲染回调（不能搬到 Awake/Start/Update）：
+    //    插件的提交口是 IUnityGraphicsVulkanV2::AccessQueue(flush=true)，语义就是
+    //    “先把 Unity 本帧已录的命令缓冲提交掉，再让我们提交”，RENDER / DLSS evaluate 的
+    //    AccessTexture 也必须在帧上下文里。放到 Update 阶段既没有“本帧命令”可 flush，
+    //    也会让插件的命令与 Unity 自己的 barrier 撞车。
     //
-    //  失败（DLL 缺失 / GPU 不支持）由 VoxPathTracer 自己置 Unavailable，此后不再推进，
-    //  行为与未预热时一致：永久回退 compute。
+    //  为什么能在**一帧内**做完：Graphics.ExecuteCommandBuffer 是同步立即执行的，而插件侧
+    //    INIT / CREATE_FEATURE / BUILD_SCENE 都走「自有 primary 命令缓冲 + AccessQueue +
+    //    等围栏」（NativePlugins/VoxVkPlugin：HandleInit / HandleDlssCreateFeature /
+    //    HandleBuildScene），事件返回时 GPU 侧已经完成。所以状态机“发事件 → 下一帧才读
+    //    结果”的历史约定在这里没必要：补一次读状态就能拿到最终结果。
     //
-    //  ⚠ 必须避开 DLSS 的 feature 创建窗口（见下方 step 3 的守卫）：
-    //    NGX 的 CreateFeature 在内部一次性创建几十 MB 共享资源并往它拿到的命令列表里录命令，
-    //    实测与光追的 INIT/BUILD_SCENE 命令列表撞在同一个 GPU 窗口时，会在
-    //    NVSDK_NGX_CreateFeature 内部直接触发设备移除（present 887a0005 → 887a0001）。
-    //    预热的作用是把这两步提前，而不是提前到 DLSS 初始化中间去。
+    //  顺序是硬约定（docs/issueRecord/DebugNote_DXR预热引发的三连崩溃.md 崩溃 #3）：
+    //    CreateFeature 必须排在 BUILD_SCENE 之前。NGX 在 CreateFeature 内部一次性建几十 MB
+    //    共享资源，若光追的 BLAS/TLAS 构建抢在它前面，会在 NVSDK_NGX_CreateFeature 内部
+    //    直接触发设备移除（present 887a0005 → 887a0001）。线性代码写死顺序后，这个约束
+    //    不再依赖跨帧时序和守卫。
+    //
+    //  代价：这一帧会阻塞到初始化全部完成（NGX INIT 首次约十几秒，BUILD_SCENE 数秒）。
+    //  这些时间原本也是要花的，只是从“散在前几帧”变成“集中在第一帧”，不参与呈现。
+    //
+    //  唯一可能跨帧的是第 1 步（体素数据还没加载好）。光追 INIT 未就绪不在这里等：
+    //  直接跳过 BUILD_SCENE，由运行期的 DispatchPathTracing 每帧重试并在当帧回退 compute。
+    //  这保证 startupDone 只有一条置位路径 —— 序列真的只跑一次。
     // ============================================================
-    void AdvancePathTracerWarmup()
+    void RunStartupSequence()
     {
-        if (pathTracerWarmupDone) return;
-        if (pathTracingBackend == PathTracingBackend.Compute) { pathTracerWarmupDone = true; return; }
-        if (pathTracer == null || pathTracer.IsUnavailable || cam == null) { pathTracerWarmupDone = true; return; }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
 
-        // 1. 等 SVO 建好：SVOBuilder.VoxelWorldSize（= sScale）在那之前不是有效值，
-        //    提前 BUILD_SCENE 会用错的体素尺寸建 BLAS。
-        if (!svoBuilt) return;
+        // 1. SVO：CPU 砖化 + 上传。体素数据还没加载好就等下一帧（唯一会跨帧等待的点）。
+        if (!TryBuildSVO()) return;
+        long msSvo = sw.ElapsedMilliseconds;
+        Debug.Log($"[CameraRender] 启动 1/4 · SVO 构建完成：{msSvo} ms");
 
-        // 2. 等体素数据就绪（TryBuildSVO 已保证非空，这里只兜底 provider 尚未 Awake 的情况）
+        int w = cam.pixelWidth, h = cam.pixelHeight;
+        if (w <= 0 || h <= 0) return;
+
+        // 2. 光追 INIT（纯 Compute 后端跳过，省掉 BLAS/TLAS 的内存与构建时间）。
+        //    无论就绪与否都**继续往下走**，不在这里等：未就绪/失败 → 跳过 BUILD_SCENE，
+        //    由运行期的 DispatchPathTracing 每帧重试 INIT 并在当帧回退 compute（历史路径，长期验证过）。
+        //    在这等会把“插件状态没置上”的根因掩盖成“再等几帧”，还会连带阻塞后面的 DLSS。
+        long t0 = sw.ElapsedMilliseconds;
+        // 非 Vulkan 时插件里 RT 永远不会就绪（VoxBackend.RtEligible 的契约），别白跑一次 INIT
+        bool rtSkipped = pathTracingBackend == PathTracingBackend.Compute ||
+                         pathTracer == null || !VoxBackend.RtEligible;
+        bool rtUsable = false;
+        if (!rtSkipped) rtUsable = TryInitializeNow(pathTracer, w, h);
+        long msRtInit = sw.ElapsedMilliseconds - t0;
+        Debug.Log($"[CameraRender] 启动 2/4 · 光追 INIT：{msRtInit} ms（{RtReason(rtSkipped, rtUsable)}）");
+
+        // 3. DLSS INIT + CreateFeature —— 必须早于下面的 BUILD_SCENE
+        t0 = sw.ElapsedMilliseconds;
+        AdvanceDLSSState(w, h);
+        long msDlss = sw.ElapsedMilliseconds - t0;
+        Debug.Log($"[CameraRender] 启动 3/4 · DLSS：{msDlss} ms" +
+                  $"（INIT {MsText(dlssInitMs)}，CreateFeature {MsText(dlssCreateMs)}，" +
+                  $"state={dlssState}，档位={dlssRenderWidth}x{dlssRenderHeight} → {w}x{h}）");
+
+        // 4. 光追 BUILD_SCENE：插件侧砖化 + BLAS/TLAS 构建 + 等围栏
+        t0 = sw.ElapsedMilliseconds;
         var provider = VoxDataProvider.Instance;
-        if (provider == null || provider.voxelElements.Count == 0) return;
+        bool sceneOk = false;
+        if (rtUsable && provider != null)
+            sceneOk = TryBuildSceneNow(pathTracer, provider.voxelElements, provider.materialElements,
+                                       SVOBuilder.VoxelWorldSize);
+        long msScene = sw.ElapsedMilliseconds - t0;
+        Debug.Log($"[CameraRender] 启动 4/4 · 光追 BUILD_SCENE：{msScene} ms" +
+                  $"（{(sceneOk ? "场景就绪" : (rtUsable ? "失败" : "跳过：光追未就绪"))}）");
 
-        // 3. 给 DLSS 让路：feature 未就绪（含尚未 INIT / 正在 CREATE）时不推进。
-        //    AdvanceDLSSState 跑在 DispatchPathTracing 之前，若预热在这里插队，
-        //    光追的 INIT/BUILD_SCENE 就会与 NGX CreateFeature 挤在同一帧 → 设备移除（见上方注释）。
-        if (enableDLSS)
+        startupDone = true;
+        string rt = (pathTracer != null) ? pathTracer.CurrentPhase.ToString() : "未创建";
+        Debug.Log($"[CameraRender] 启动序列完成（{VoxBackend.Name}）总耗时 {sw.ElapsedMilliseconds} ms" +
+                  $" = SVO {msSvo} + 光追INIT {msRtInit} + DLSS {msDlss} + BUILD_SCENE {msScene}；" +
+                  $"光追={rt}，DLSS state={dlssState}；此后每帧只做 RENDER");
+    }
+
+    /// <summary>耗时诊断文本（-1 = 该步未执行）。</summary>
+    static string MsText(long ms) => (ms >= 0) ? $"{ms} ms" : "未执行";
+
+    /// <summary>
+    /// 光追 INIT 结果的可读原因。把四种情况分开：
+    ///   后端=Compute / VoxPathTracer 未创建 / 永久失败(Unavailable) / 尚未就绪。
+    /// 旧实现只打一个布尔，把“还没就绪”和“初始化失败”显示成同一句“不可用”，
+    /// 排查时分不清是配置问题还是时机问题。
+    /// </summary>
+    string RtReason(bool skipped, bool usable)
+    {
+        if (skipped)
         {
-            int dlssNow = SafeGetDLSSState();
-            if (dlssNow >= 0 && dlssNow != DLSSInterop.StateFeatureReady) return;
+            if (pathTracingBackend == PathTracingBackend.Compute) return "跳过：后端=Compute";
+            if (pathTracer == null) return "跳过：VoxPathTracer 未创建";
+            return $"跳过：当前图形 API={SystemInfo.graphicsDeviceType}（需 Vulkan）";
         }
+        if (usable) return "可用";
+        if (pathTracer.IsUnavailable)
+            return $"初始化失败（插件状态={pathTracer.LastPluginState}）：{SafeRtMessage()}";
+        return $"尚未就绪（阶段={pathTracer.CurrentPhase}，插件状态={pathTracer.LastPluginState}）";
+    }
 
-        // 4. INIT → BUILD_SCENE：每帧推进一步（状态机内部保证每步只发一次事件）
-        if (!pathTracer.TryInitialize(cam.pixelWidth, cam.pixelHeight)) return;
-        if (!pathTracer.TryBuildScene(provider.voxelElements, provider.materialElements,
-                               SVOBuilder.VoxelWorldSize)) return;
+    /// <summary>取插件最后一条消息；DLL 缺失时不能让诊断日志拖垮启动。</summary>
+    static string SafeRtMessage()
+    {
+        try { return VoxRTInterop.GetLastMessageManaged(); }
+        catch (Exception ex) { return $"（读不到插件消息：{ex.GetType().Name}）"; }
+    }
 
-        pathTracerWarmupDone = true;
-        Debug.Log($"[CameraRender] 光追预热完成（{VoxBackend.Name}）：进入 PathTracing 时第 1 帧即走光追");
+    /// <summary>
+    /// VoxPathTracer.TryInitialize 把「发事件」与「读状态」分在两次调用里（历史约定：下一帧才可见）。
+    /// ExecuteCommandBuffer 是同步的，补一次读状态就能在同帧拿到结果。
+    /// </summary>
+    static bool TryInitializeNow(VoxPathTracer tracer, int w, int h)
+    {
+        if (tracer.TryInitialize(w, h)) return true;
+        if (tracer.IsUnavailable) return false;
+        return tracer.TryInitialize(w, h);
+    }
+
+    /// <summary>同上：TryBuildScene 发起构建的那一次返回 false，补一次调用即读到 READY。</summary>
+    static bool TryBuildSceneNow(VoxPathTracer tracer, IReadOnlyList<VoxelElement> voxels,
+                                 IReadOnlyList<MaterialElement> materials, float voxelScale)
+    {
+        if (tracer.TryBuildScene(voxels, materials, voxelScale)) return true;
+        if (tracer.IsUnavailable) return false;
+        return tracer.TryBuildScene(voxels, materials, voxelScale);
     }
 
     static void ReleaseRT(ref RenderTexture rt)
@@ -949,7 +1041,8 @@ public class CameraRender : MonoBehaviour
         {
             dlssInitAttempted = true;
             TryInitDLSS();
-            return; // 状态下一帧可见
+            // 不 return：ExecuteCommandBuffer 同步返回时插件状态已确定（NGX INIT 在事件里跑完），
+            // 同一帧就能继续走 CREATE —— 这是启动序列能一帧内做完的前提。
         }
 
         dlssState = SafeGetDLSSState();
@@ -1006,6 +1099,9 @@ public class CameraRender : MonoBehaviour
                 dlssCreatePending = true;
                 IssueDLSSCreate(outW, outH);
             }
+            // CreateFeature 同步完成（VoxNgx_CreateFeature 内部直接置 FEATURE_READY）→ 立刻回读，
+            // 免得 useDLSS 白晚一帧；失败则读到 FEATURE_FAILED，下一帧走 RR→SR 降级分支。
+            dlssState = SafeGetDLSSState();
             return;
         }
 
@@ -1043,8 +1139,12 @@ public class CameraRender : MonoBehaviour
 
             var cb = new CommandBuffer { name = "DLSS Init" };
             DLSSInterop.IssuePluginEvent(cb, DLSSInterop.EventInit, dlssInitDataPtr);
+            // NGX INIT 在渲染线程上同步跑完（首次要展开 DLSS 内核，实测十几秒）→ 这段就是它的真实耗时
+            var swInit = System.Diagnostics.Stopwatch.StartNew();
             Graphics.ExecuteCommandBuffer(cb);
+            dlssInitMs = swInit.ElapsedMilliseconds;
             cb.Dispose();
+            Debug.Log($"[DLSS] NGX INIT 完成：{dlssInitMs} ms");
         }
         catch (DllNotFoundException)        { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] VoxVkPlugin.dll 未找到 → 回退时域累积"); }
         catch (EntryPointNotFoundException) { dlssState = DLSSInterop.StateInitFailed; Debug.LogWarning("[DLSS] VoxVkPlugin 导出符号不匹配 → 回退时域累积"); }
@@ -1079,8 +1179,12 @@ public class CameraRender : MonoBehaviour
 
             var cb = new CommandBuffer { name = "DLSS CreateFeature" };
             DLSSInterop.IssuePluginEvent(cb, DLSSInterop.EventCreateFeature, dlssCreateDataPtr);
+            // CreateFeature 同步建共享资源（实测一次性几十 MB）→ 计时看它到底是百毫秒还是秒级
+            var swCreate = System.Diagnostics.Stopwatch.StartNew();
             Graphics.ExecuteCommandBuffer(cb);
+            dlssCreateMs = swCreate.ElapsedMilliseconds;
             cb.Dispose();
+            Debug.Log($"[DLSS] CreateFeature 完成：{dlssCreateMs} ms（state={SafeGetDLSSState()}）");
 
             dlssCreatedQuality = perfQuality;
             dlssCreatedOutW = outW;

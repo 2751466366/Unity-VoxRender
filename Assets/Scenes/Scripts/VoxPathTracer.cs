@@ -193,7 +193,7 @@ public sealed class VoxPathTracer
         if (lastState == VoxRTInterop.StateReady && !sceneDirty)
         {
             // READY 说明 BUILD_SCENE 已在渲染线程执行完毕，pin/HGlobal 可以放掉。
-            // 预热路径（CameraRender.AdvancePathTracerWarmup）之后可能隔很久才 SubmitRender，
+            // 启动序列（CameraRender.RunStartupSequence）构建完到第一次 SubmitRender 之间可能隔很久，
             // 若只在 SubmitRender 里释放，pinned 的整份体素数组会长期阻止 GC 压缩。
             ReleaseBuildPins();
             if (phase != Phase.Rendering)
@@ -347,8 +347,11 @@ public sealed class VoxPathTracer
 
             var cb = new CommandBuffer { name = "VoxRT Init" };
             VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventInit, initDataPtr);
+            // 插件在渲染线程上同步建 pipeline（SPIR-V 解析 + RTPSO + SBT）→ 这段就是真实耗时
+            var swInit = System.Diagnostics.Stopwatch.StartNew();
             Graphics.ExecuteCommandBuffer(cb);
             cb.Dispose();
+            Debug.Log($"[VoxPathTracer] INIT 完成：{swInit.ElapsedMilliseconds} ms（输出 {outW}x{outH}）");
         }
         catch (DllNotFoundException)
         {
@@ -575,8 +578,12 @@ public sealed class VoxPathTracer
 
             var cb = new CommandBuffer { name = "VoxRT BuildScene" };
             VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventBuildScene, sceneDescPtr);
+            // 插件侧：砖化 + BLAS/TLAS 构建 + 等围栏，返回时 GPU 已建完 → 这段就是真实耗时
+            var swSubmit = System.Diagnostics.Stopwatch.StartNew();
             Graphics.ExecuteCommandBuffer(cb);
             cb.Dispose();
+            Debug.Log($"[VoxPathTracer] BUILD_SCENE 提交完成：{swSubmit.ElapsedMilliseconds} ms" +
+                      $"（本方法总共 {sw.ElapsedMilliseconds} ms，含 CPU 侧遍历/光源表/pin）");
         }
         catch (Exception ex)
         {

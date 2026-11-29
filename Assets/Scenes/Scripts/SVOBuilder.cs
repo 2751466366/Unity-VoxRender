@@ -88,6 +88,7 @@ public static class SVOBuilder
     /// </summary>
     public static void Build(IReadOnlyList<VoxAsset> assets, float scale)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var provider = VoxDataProvider.Instance;
         if (provider == null)
         {
@@ -132,6 +133,8 @@ public static class SVOBuilder
             return;
         }
 
+        long msBounds = sw.ElapsedMilliseconds;
+
         // 计算 octree depth / rootSide
         Vector3Int extent = gridMax - gridOrigin + Vector3Int.one;
         int maxExtent = Mathf.Max(extent.x, Mathf.Max(extent.y, extent.z));
@@ -158,6 +161,8 @@ public static class SVOBuilder
             return;
         }
 
+        long msMorton = sw.ElapsedMilliseconds;
+
         // ========================
         // Phase 3: GPU Upload
         // ========================
@@ -172,6 +177,8 @@ public static class SVOBuilder
         Shader.SetGlobalVector("_SVORootMin",   (Vector3)rootMin * scale);
         Shader.SetGlobalFloat ("_SVOScale",     scale);
         Shader.SetGlobalInt   ("_SVODepth",     depth);
+
+        long msUpload = sw.ElapsedMilliseconds;
 
         // 保存 CPU 侧镜像（Raycast / RemoveVoxelAt 用）
         sPool             = built.nodes;
@@ -199,6 +206,10 @@ public static class SVOBuilder
             if (IsValidEmissive(provider, vi)) sEmissiveSet.Add(vi);
         }
         RebuildEmissiveLights(rootMin);
+
+        Debug.Log($"[SVOBuilder] 构建耗时 {sw.ElapsedMilliseconds} ms = " +
+                  $"包围盒/计数 {msBounds} + Morton(含释放旧池) {msMorton - msBounds} + " +
+                  $"GPU 上传 {msUpload - msMorton} + 光源表 {sw.ElapsedMilliseconds - msUpload}");
     }
 
     /// <summary>
