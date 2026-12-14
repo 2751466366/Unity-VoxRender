@@ -6,14 +6,14 @@
     "design_voxel_m": 0.25,
     "vox_world": {
       "axes": "X=东, Y=北, Z=上（右手系）",
-      "origin": "路口中心，路面顶面 z=0",
+      "origin": "路口中心；路面顶面 z=0，人行道顶面 z=0.25",
       "road_top_z_m": 0.0,
       "sidewalk_top_z_m": 0.25
     },
     "unity_mapping": {
-      "position": "unity = (vox.x, vox.z, -vox.y) * (voxel_size_m)",
+      "position": "unity = (vox.x, vox.z, -vox.y) * voxel_size_m",
       "rotation": "Quaternion.Euler(0, rotation_y_deg, 0)",
-      "scale": "voxel_size_m if imported grid uses 1 unit = 1 voxel, else 1",
+      "scale": "1（按 1 体素 = 1 单位导入）或 voxel_size_m（按米导入）",
       "pivot": "包围盒 XY 中心 + 底面"
     },
     "bbox_m": [
@@ -53,12 +53,17 @@
         62.0,
         0.5
       ],
+      "size_design": [
+        248,
+        248,
+        2
+      ],
       "voxel_scale": 4,
       "chunks": 12,
       "voxels": 3153920,
       "emissive_colors": [],
       "orientation": "",
-      "description": "十字路口路面：双向四车道 + 斑马线 + 停止线 + 导向箭头，顶面 z=0"
+      "description": "十字车行道（沥青 + 黄线/虚线/停止线/斑马线/箭头），局部坐标即场景坐标"
     },
     "sidewalk_quarter": {
       "file": "sidewalk_quarter.vox",
@@ -66,19 +71,24 @@
       "size_fine": [
         384,
         384,
-        8
+        12
       ],
       "size_m": [
         24.0,
         24.0,
-        0.5
+        0.75
+      ],
+      "size_design": [
+        96,
+        96,
+        3
       ],
       "voxel_scale": 4,
       "chunks": 3,
-      "voxels": 350464,
+      "voxels": 360448,
       "emissive_colors": [],
-      "orientation": "",
-      "description": "人行道四分之一块：路缘石 + 铺装 + 树池，顶面 z=0.25 m"
+      "orientation": "建在 +X/+Y 象限",
+      "description": "单象限 L 形人行道 + 路缘石 + 盲道 + 树池；路口转角 45° 斜边内侧铺沥青"
     },
     "plot_quarter": {
       "file": "plot_quarter.vox",
@@ -93,12 +103,17 @@
         20.0,
         0.5
       ],
+      "size_design": [
+        80,
+        80,
+        2
+      ],
       "voxel_scale": 4,
       "chunks": 4,
       "voxels": 819200,
       "emissive_colors": [],
-      "orientation": "",
-      "description": "建筑地块四分之一块：20 m × 20 m 用地基底，顶面 z=0.25 m"
+      "orientation": "建在 +X/+Y 象限",
+      "description": "单象限地块铺装（人行道外缘到场景边界）"
     },
     "tower_a": {
       "file": "tower_a.vox",
@@ -113,12 +128,17 @@
         18.0,
         53.75
       ],
+      "size_design": [
+        72,
+        72,
+        215
+      ],
       "voxel_scale": 4,
       "chunks": 16,
       "voxels": 7847488,
       "emissive_colors": [],
       "orientation": "",
-      "description": "高层办公楼 A：18 × 18 m，53.75 m 高，纯外壳（无内部）"
+      "description": "高层 A：纯外壳（无内部），18×18 m 塔楼"
     },
     "tower_b": {
       "file": "tower_b.vox",
@@ -133,12 +153,17 @@
         16.0,
         43.5
       ],
+      "size_design": [
+        64,
+        64,
+        174
+      ],
       "voxel_scale": 4,
       "chunks": 3,
       "voxels": 4770304,
       "emissive_colors": [],
       "orientation": "",
-      "description": "高层办公楼 B：16 × 16 m，43.5 m 高，纯外壳（无内部）"
+      "description": "高层 B：纯外壳（无内部），16×16 m 塔楼"
     },
     "tower_c": {
       "file": "tower_c.vox",
@@ -153,12 +178,17 @@
         9.0,
         36.0
       ],
+      "size_design": [
+        72,
+        36,
+        144
+      ],
       "voxel_scale": 4,
       "chunks": 5,
       "voxels": 3741696,
       "emissive_colors": [],
       "orientation": "",
-      "description": "高层办公楼 C：18 × 9 m，36 m 高，纯外壳（无内部）"
+      "description": "高层 C：纯外壳（无内部），18×9 m 塔楼"
     },
     "lowrise_a": {
       "file": "lowrise_a.vox",
@@ -173,14 +203,19 @@
         16.0,
         14.5
       ],
+      "size_design": [
+        64,
+        64,
+        58
+      ],
       "voxel_scale": 4,
       "chunks": 1,
-      "voxels": 2715456,
+      "voxels": 2703616,
       "emissive_colors": [
         "lamp_room"
       ],
-      "orientation": "",
-      "description": "4 层内部建模楼：商铺 / 办公 / 住宅，11 盏体素灯，门窗可通视"
+      "orientation": "门窗均为真洞，可从 +Y 门洞进入",
+      "description": "4 层低层（商铺/办公/住宅/露台），完整内部 + U 型折返楼梯 + 体素灯"
     },
     "lowrise_b": {
       "file": "lowrise_b.vox",
@@ -195,14 +230,19 @@
         11.0,
         11.25
       ],
+      "size_design": [
+        40,
+        44,
+        45
+      ],
       "voxel_scale": 4,
       "chunks": 1,
-      "voxels": 1107008,
+      "voxels": 1080832,
       "emissive_colors": [
         "lamp_room"
       ],
-      "orientation": "",
-      "description": "3 层内部建模楼：住宅，8 盏体素灯，门窗可通视"
+      "orientation": "门窗均为真洞，可从 +Y 门洞进入",
+      "description": "3 层小住宅，完整内部 + U 型折返楼梯 + 体素灯 + 外挑阳台"
     },
     "car_sedan_red": {
       "file": "car_sedan_red.vox",
@@ -217,6 +257,11 @@
         1.75,
         1.5
       ],
+      "size_design": [
+        72,
+        28,
+        24
+      ],
       "voxel_scale": 1,
       "chunks": 1,
       "voxels": 14606,
@@ -224,8 +269,8 @@
         "lamp_head",
         "light_red"
       ],
-      "orientation": "车头朝本地 +X，车尾在 X=0 一侧",
-      "description": "红色轿车：精细体素（6.25 cm），含座椅/仪表台/方向盘，前后灯为体素光"
+      "orientation": "车头朝 +X",
+      "description": "红色三厢轿车（含驾驶舱内饰）"
     },
     "car_taxi": {
       "file": "car_taxi.vox",
@@ -240,6 +285,11 @@
         1.75,
         1.625
       ],
+      "size_design": [
+        72,
+        28,
+        26
+      ],
       "voxel_scale": 1,
       "chunks": 1,
       "voxels": 14702,
@@ -247,8 +297,8 @@
         "lamp_head",
         "light_red"
       ],
-      "orientation": "车头朝本地 +X，车尾在 X=0 一侧",
-      "description": "黄色出租车：同上，车顶有顶灯"
+      "orientation": "车头朝 +X",
+      "description": "黄色出租车（含驾驶舱内饰）"
     },
     "car_white_van": {
       "file": "car_white_van.vox",
@@ -263,6 +313,11 @@
         1.75,
         1.6875
       ],
+      "size_design": [
+        72,
+        28,
+        27
+      ],
       "voxel_scale": 1,
       "chunks": 1,
       "voxels": 19042,
@@ -270,8 +325,8 @@
         "lamp_head",
         "light_red"
       ],
-      "orientation": "车头朝本地 +X，车尾在 X=0 一侧",
-      "description": "白色厢式货车：同上，车厢更高"
+      "orientation": "车头朝 +X",
+      "description": "白色厢式车（含驾驶舱内饰）"
     },
     "traffic_light_go": {
       "file": "traffic_light_go.vox",
@@ -286,6 +341,11 @@
         1.25,
         6.0
       ],
+      "size_design": [
+        18,
+        5,
+        24
+      ],
       "voxel_scale": 4,
       "chunks": 1,
       "voxels": 20992,
@@ -293,8 +353,8 @@
         "light_green",
         "light_red"
       ],
-      "orientation": "立柱根部在本地 (0..4, 0..4)，悬臂沿 +X 伸出，灯面朝 -Y",
-      "description": "信号灯（车行绿灯 + 行人红灯），悬臂式"
+      "orientation": "立柱根部在 (0..4,0..4)，悬臂沿 +X，灯面朝 -Y",
+      "description": "信号灯（绿亮）：立柱 + 悬臂 + 灯头"
     },
     "traffic_light_stop": {
       "file": "traffic_light_stop.vox",
@@ -309,6 +369,11 @@
         1.25,
         6.0
       ],
+      "size_design": [
+        18,
+        5,
+        24
+      ],
       "voxel_scale": 4,
       "chunks": 1,
       "voxels": 20992,
@@ -316,8 +381,8 @@
         "light_green",
         "light_red"
       ],
-      "orientation": "立柱根部在本地 (0..4, 0..4)，悬臂沿 +X 伸出，灯面朝 -Y",
-      "description": "信号灯（车行红灯 + 行人绿灯），悬臂式"
+      "orientation": "立柱根部在 (0..4,0..4)，悬臂沿 +X，灯面朝 -Y",
+      "description": "信号灯（红亮）：立柱 + 悬臂 + 灯头"
     },
     "street_lamp": {
       "file": "street_lamp.vox",
@@ -332,14 +397,19 @@
         1.0,
         4.5
       ],
+      "size_design": [
+        10,
+        4,
+        18
+      ],
       "voxel_scale": 4,
       "chunks": 1,
       "voxels": 7424,
       "emissive_colors": [
         "lamp_head"
       ],
-      "orientation": "基座在本地 (0..4, 0..4)，悬臂沿 +X 伸出，灯头朝下",
-      "description": "路灯：4.5 m 高，悬臂式，灯罩为体素光"
+      "orientation": "基座在 (0..4,0..4)，弯臂沿 +X，灯头朝下",
+      "description": "路灯：基座 + 灯杆 + 弯臂 + 灯头"
     },
     "tree": {
       "file": "tree.vox",
@@ -354,12 +424,17 @@
         3.0,
         4.75
       ],
+      "size_design": [
+        12,
+        12,
+        19
+      ],
       "voxel_scale": 4,
       "chunks": 1,
       "voxels": 71168,
       "emissive_colors": [],
-      "orientation": "",
-      "description": "行道树：树干 + 方块树冠，4.75 m 高"
+      "orientation": "树干居中",
+      "description": "行道树：树干 + 两层树冠"
     }
   },
   "placements": [
@@ -402,7 +477,7 @@
       "unity_min_corner": [
         -31.0,
         -0.5,
-        -31.0
+        31.0
       ]
     },
     {
@@ -413,38 +488,38 @@
       "size_fine": [
         384,
         384,
-        8
+        12
       ],
       "size_m": [
         24.0,
         24.0,
-        0.5
+        0.75
       ],
       "vox_min_fine": [
         112,
         112,
-        -4
+        -8
       ],
       "vox_min_m": [
         7.0,
         7.0,
-        -0.25
+        -0.5
       ],
       "vox_center_m": [
         19.0,
         19.0,
-        0.0
+        -0.125
       ],
-      "vox_bottom_m": -0.25,
+      "vox_bottom_m": -0.5,
       "unity_position": [
         19.0,
-        -0.25,
+        -0.5,
         -19.0
       ],
       "unity_min_corner": [
         7.0,
-        -0.25,
-        -31.0
+        -0.5,
+        -7.0
       ]
     },
     {
@@ -455,38 +530,38 @@
       "size_fine": [
         384,
         384,
-        8
+        12
       ],
       "size_m": [
         24.0,
         24.0,
-        0.5
+        0.75
       ],
       "vox_min_fine": [
         -496,
         112,
-        -4
+        -8
       ],
       "vox_min_m": [
         -31.0,
         7.0,
-        -0.25
+        -0.5
       ],
       "vox_center_m": [
         -19.0,
         19.0,
-        0.0
+        -0.125
       ],
-      "vox_bottom_m": -0.25,
+      "vox_bottom_m": -0.5,
       "unity_position": [
         -19.0,
-        -0.25,
+        -0.5,
         -19.0
       ],
       "unity_min_corner": [
         -31.0,
-        -0.25,
-        -31.0
+        -0.5,
+        -7.0
       ]
     },
     {
@@ -497,38 +572,38 @@
       "size_fine": [
         384,
         384,
-        8
+        12
       ],
       "size_m": [
         24.0,
         24.0,
-        0.5
+        0.75
       ],
       "vox_min_fine": [
         -496,
         -496,
-        -4
+        -8
       ],
       "vox_min_m": [
         -31.0,
         -31.0,
-        -0.25
+        -0.5
       ],
       "vox_center_m": [
         -19.0,
         -19.0,
-        0.0
+        -0.125
       ],
-      "vox_bottom_m": -0.25,
+      "vox_bottom_m": -0.5,
       "unity_position": [
         -19.0,
-        -0.25,
+        -0.5,
         19.0
       ],
       "unity_min_corner": [
         -31.0,
-        -0.25,
-        7.0
+        -0.5,
+        31.0
       ]
     },
     {
@@ -539,38 +614,38 @@
       "size_fine": [
         384,
         384,
-        8
+        12
       ],
       "size_m": [
         24.0,
         24.0,
-        0.5
+        0.75
       ],
       "vox_min_fine": [
         112,
         -496,
-        -4
+        -8
       ],
       "vox_min_m": [
         7.0,
         -31.0,
-        -0.25
+        -0.5
       ],
       "vox_center_m": [
         19.0,
         -19.0,
-        0.0
+        -0.125
       ],
-      "vox_bottom_m": -0.25,
+      "vox_bottom_m": -0.5,
       "unity_position": [
         19.0,
-        -0.25,
+        -0.5,
         19.0
       ],
       "unity_min_corner": [
         7.0,
-        -0.25,
-        7.0
+        -0.5,
+        31.0
       ]
     },
     {
@@ -612,7 +687,7 @@
       "unity_min_corner": [
         11.0,
         -0.25,
-        -31.0
+        -11.0
       ]
     },
     {
@@ -654,7 +729,7 @@
       "unity_min_corner": [
         -31.0,
         -0.25,
-        -31.0
+        -11.0
       ]
     },
     {
@@ -696,7 +771,7 @@
       "unity_min_corner": [
         -31.0,
         -0.25,
-        11.0
+        31.0
       ]
     },
     {
@@ -738,7 +813,7 @@
       "unity_min_corner": [
         11.0,
         -0.25,
-        11.0
+        31.0
       ]
     },
     {
@@ -780,7 +855,7 @@
       "unity_min_corner": [
         -30.0,
         0.25,
-        -30.0
+        -12.0
       ]
     },
     {
@@ -822,7 +897,7 @@
       "unity_min_corner": [
         12.0,
         0.25,
-        -28.0
+        -12.0
       ]
     },
     {
@@ -864,7 +939,7 @@
       "unity_min_corner": [
         12.0,
         0.25,
-        22.0
+        31.0
       ]
     },
     {
@@ -906,7 +981,7 @@
       "unity_min_corner": [
         -31.0,
         0.25,
-        15.0
+        31.0
       ]
     },
     {
@@ -948,7 +1023,7 @@
       "unity_min_corner": [
         12.0,
         0.25,
-        10.0
+        21.0
       ]
     },
     {
@@ -990,7 +1065,7 @@
       "unity_min_corner": [
         -30.25,
         0.0,
-        -2.75
+        -1.0
       ]
     },
     {
@@ -1032,7 +1107,7 @@
       "unity_min_corner": [
         -19.25,
         0.0,
-        -2.75
+        -1.0
       ]
     },
     {
@@ -1063,7 +1138,7 @@
       "vox_center_m": [
         28.0,
         5.375,
-        0.8438
+        0.84375
       ],
       "vox_bottom_m": 0.0,
       "unity_position": [
@@ -1074,7 +1149,7 @@
       "unity_min_corner": [
         25.75,
         0.0,
-        -6.25
+        -4.5
       ]
     },
     {
@@ -1116,7 +1191,7 @@
       "unity_min_corner": [
         14.75,
         0.0,
-        -6.25
+        -4.5
       ]
     },
     {
@@ -1125,40 +1200,40 @@
       "category": "VEHICLES",
       "rotation_y_deg": 90,
       "size_fine": [
-        28,
         72,
+        28,
         26
       ],
       "size_m": [
-        1.75,
         4.5,
+        1.75,
         1.625
       ],
       "vox_min_fine": [
-        16,
-        -420,
+        -8,
+        -396,
         0
       ],
       "vox_min_m": [
-        1.0,
-        -26.25,
+        -0.5,
+        -24.75,
         0.0
       ],
       "vox_center_m": [
-        1.875,
-        -24.0,
+        1.75,
+        -23.875,
         0.8125
       ],
       "vox_bottom_m": 0.0,
       "unity_position": [
-        1.875,
+        1.75,
         0.0,
-        24.0
+        23.875
       ],
       "unity_min_corner": [
-        1.0,
+        -0.5,
         0.0,
-        21.75
+        24.75
       ]
     },
     {
@@ -1167,40 +1242,40 @@
       "category": "VEHICLES",
       "rotation_y_deg": 270,
       "size_fine": [
-        28,
         72,
+        28,
         27
       ],
       "size_m": [
-        1.75,
         4.5,
+        1.75,
         1.6875
       ],
       "vox_min_fine": [
-        -96,
-        348,
+        -120,
+        372,
         0
       ],
       "vox_min_m": [
-        -6.0,
-        21.75,
+        -7.5,
+        23.25,
         0.0
       ],
       "vox_center_m": [
-        -5.125,
-        24.0,
-        0.8438
+        -5.25,
+        24.125,
+        0.84375
       ],
       "vox_bottom_m": 0.0,
       "unity_position": [
-        -5.125,
+        -5.25,
         0.0,
-        -24.0
+        -24.125
       ],
       "unity_min_corner": [
-        -6.0,
+        -7.5,
         0.0,
-        -26.25
+        -23.25
       ]
     },
     {
@@ -1242,7 +1317,7 @@
       "unity_min_corner": [
         7.0,
         0.25,
-        -10.0
+        -8.75
       ]
     },
     {
@@ -1251,40 +1326,40 @@
       "category": "TRAFFIC",
       "rotation_y_deg": 90,
       "size_fine": [
-        20,
         72,
+        20,
         96
       ],
       "size_m": [
-        1.25,
         4.5,
+        1.25,
         6.0
       ],
       "vox_min_fine": [
-        -156,
-        112,
+        -184,
+        140,
         4
       ],
       "vox_min_m": [
-        -9.75,
-        7.0,
+        -11.5,
+        8.75,
         0.25
       ],
       "vox_center_m": [
-        -9.125,
-        9.25,
+        -9.25,
+        9.375,
         3.25
       ],
       "vox_bottom_m": 0.25,
       "unity_position": [
-        -9.125,
+        -9.25,
         0.25,
-        -9.25
+        -9.375
       ],
       "unity_min_corner": [
-        -9.75,
+        -11.5,
         0.25,
-        -11.5
+        -8.75
       ]
     },
     {
@@ -1326,7 +1401,7 @@
       "unity_min_corner": [
         -11.5,
         0.25,
-        8.5
+        9.75
       ]
     },
     {
@@ -1335,40 +1410,40 @@
       "category": "TRAFFIC",
       "rotation_y_deg": 270,
       "size_fine": [
-        20,
         72,
+        20,
         96
       ],
       "size_m": [
-        1.25,
         4.5,
+        1.25,
         6.0
       ],
       "vox_min_fine": [
-        140,
-        -184,
+        112,
+        -156,
         4
       ],
       "vox_min_m": [
-        8.75,
-        -11.5,
+        7.0,
+        -9.75,
         0.25
       ],
       "vox_center_m": [
-        9.375,
-        -9.25,
+        9.25,
+        -9.125,
         3.25
       ],
       "vox_bottom_m": 0.25,
       "unity_position": [
-        9.375,
+        9.25,
         0.25,
-        9.25
+        9.125
       ],
       "unity_min_corner": [
-        8.75,
+        7.0,
         0.25,
-        7.0
+        9.75
       ]
     },
     {
@@ -1377,23 +1452,23 @@
       "category": "PROPS",
       "rotation_y_deg": 270,
       "size_fine": [
-        16,
         40,
+        16,
         72
       ],
       "size_m": [
-        1.0,
         2.5,
+        1.0,
         4.5
       ],
       "vox_min_fine": [
-        232,
-        108,
+        220,
+        120,
         4
       ],
       "vox_min_m": [
-        14.5,
-        6.75,
+        13.75,
+        7.5,
         0.25
       ],
       "vox_center_m": [
@@ -1408,9 +1483,9 @@
         -8.0
       ],
       "unity_min_corner": [
-        14.5,
+        13.75,
         0.25,
-        -9.25
+        -7.5
       ]
     },
     {
@@ -1419,23 +1494,23 @@
       "category": "PROPS",
       "rotation_y_deg": 270,
       "size_fine": [
-        16,
         40,
+        16,
         72
       ],
       "size_m": [
-        1.0,
         2.5,
+        1.0,
         4.5
       ],
       "vox_min_fine": [
-        -248,
-        108,
+        -260,
+        120,
         4
       ],
       "vox_min_m": [
-        -15.5,
-        6.75,
+        -16.25,
+        7.5,
         0.25
       ],
       "vox_center_m": [
@@ -1450,9 +1525,9 @@
         -8.0
       ],
       "unity_min_corner": [
-        -15.5,
+        -16.25,
         0.25,
-        -9.25
+        -7.5
       ]
     },
     {
@@ -1461,23 +1536,23 @@
       "category": "PROPS",
       "rotation_y_deg": 90,
       "size_fine": [
-        16,
         40,
+        16,
         72
       ],
       "size_m": [
-        1.0,
         2.5,
+        1.0,
         4.5
       ],
       "vox_min_fine": [
-        -248,
-        -148,
+        -260,
+        -136,
         4
       ],
       "vox_min_m": [
-        -15.5,
-        -9.25,
+        -16.25,
+        -8.5,
         0.25
       ],
       "vox_center_m": [
@@ -1492,9 +1567,9 @@
         8.0
       ],
       "unity_min_corner": [
-        -15.5,
+        -16.25,
         0.25,
-        6.75
+        8.5
       ]
     },
     {
@@ -1503,23 +1578,23 @@
       "category": "PROPS",
       "rotation_y_deg": 90,
       "size_fine": [
-        16,
         40,
+        16,
         72
       ],
       "size_m": [
-        1.0,
         2.5,
+        1.0,
         4.5
       ],
       "vox_min_fine": [
-        232,
-        -148,
+        220,
+        -136,
         4
       ],
       "vox_min_m": [
-        14.5,
-        -9.25,
+        13.75,
+        -8.5,
         0.25
       ],
       "vox_center_m": [
@@ -1534,9 +1609,9 @@
         8.0
       ],
       "unity_min_corner": [
-        14.5,
+        13.75,
         0.25,
-        6.75
+        8.5
       ]
     },
     {
@@ -1578,7 +1653,7 @@
       "unity_min_corner": [
         11.25,
         0.25,
-        -10.75
+        -7.75
       ]
     },
     {
@@ -1620,7 +1695,7 @@
       "unity_min_corner": [
         17.25,
         0.25,
-        -10.75
+        -7.75
       ]
     },
     {
@@ -1662,7 +1737,7 @@
       "unity_min_corner": [
         -14.25,
         0.25,
-        -10.75
+        -7.75
       ]
     },
     {
@@ -1704,7 +1779,7 @@
       "unity_min_corner": [
         -20.25,
         0.25,
-        -10.75
+        -7.75
       ]
     },
     {
@@ -1746,7 +1821,7 @@
       "unity_min_corner": [
         -14.25,
         0.25,
-        7.75
+        10.75
       ]
     },
     {
@@ -1788,7 +1863,7 @@
       "unity_min_corner": [
         -20.25,
         0.25,
-        7.75
+        10.75
       ]
     },
     {
@@ -1830,7 +1905,7 @@
       "unity_min_corner": [
         11.25,
         0.25,
-        7.75
+        10.75
       ]
     },
     {
@@ -1872,51 +1947,51 @@
       "unity_min_corner": [
         17.25,
         0.25,
-        7.75
+        10.75
       ]
     }
   ],
   "palette": {
-    "appliance": "#DCDCD6",
     "asphalt": "#3B3F45",
     "asphalt_edge": "#33373C",
-    "car_blue": "#3A5C82",
-    "car_red": "#B5403A",
-    "car_white": "#E4E4DE",
-    "car_yellow": "#E2A93C",
-    "curb": "#B4B0A6",
-    "fabric": "#5E768F",
-    "floor_tile": "#D3CFC5",
-    "floor_wood": "#8B6A49",
-    "foliage_dark": "#3D6B3E",
-    "foliage_light": "#5C8A4E",
-    "furniture": "#7B5B45",
-    "glass_dark": "#2C3E4C",
-    "glass_light": "#567C93",
-    "lamp_head": "#FFF3D6",
-    "lamp_room": "#FFD8A0",
-    "light_green": "#3FAE6B",
-    "light_off": "#45484D",
-    "light_red": "#D4443A",
     "line_white": "#E9E9E2",
     "line_yellow": "#E3B93C",
-    "metal_dark": "#33373D",
-    "plot_pave": "#9C988E",
-    "pole_dark": "#2C2F34",
-    "roof_gray": "#8A8880",
+    "curb": "#B4B0A6",
     "sidewalk": "#C6C2B7",
     "sidewalk_dark": "#ADA89D",
-    "sign_blue": "#2C5C8F",
     "tactile": "#D8C05A",
-    "tire": "#1E1E20",
-    "trim_white": "#EDEAE2",
+    "plot_pave": "#9C988E",
     "wall_cream": "#D9D2C2",
-    "wall_dark": "#6E6A62",
     "wall_gray": "#A9A79F",
-    "wall_inner": "#E8E4DA",
     "wall_red": "#9A4B3F",
     "wall_teal": "#3E6F73",
-    "wood_trunk": "#5C4433"
+    "wall_dark": "#6E6A62",
+    "glass_dark": "#2C3E4C",
+    "glass_light": "#567C93",
+    "metal_dark": "#33373D",
+    "roof_gray": "#8A8880",
+    "trim_white": "#EDEAE2",
+    "floor_wood": "#8B6A49",
+    "floor_tile": "#D3CFC5",
+    "wall_inner": "#E8E4DA",
+    "furniture": "#7B5B45",
+    "fabric": "#5E768F",
+    "appliance": "#DCDCD6",
+    "car_red": "#B5403A",
+    "car_white": "#E4E4DE",
+    "car_blue": "#3A5C82",
+    "car_yellow": "#E2A93C",
+    "tire": "#1E1E20",
+    "pole_dark": "#2C2F34",
+    "light_red": "#D4443A",
+    "light_green": "#3FAE6B",
+    "light_off": "#45484D",
+    "foliage_dark": "#3D6B3E",
+    "foliage_light": "#5C8A4E",
+    "wood_trunk": "#5C4433",
+    "sign_blue": "#2C5C8F",
+    "lamp_head": "#FFF3D6",
+    "lamp_room": "#FFD8A0"
   },
   "emissive": {
     "light_red": {
