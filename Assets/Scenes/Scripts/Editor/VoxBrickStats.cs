@@ -58,7 +58,7 @@ public static class VoxBrickStats
         {
             EditorUtility.DisplayDialog("砖化统计",
                 "VoxDataProvider 里还没有体素数据。\n\n" +
-                "请先进入 Play 模式让 VoxModel 加载 .vox（SVO 构建完成后），\n" +
+                "请先进入 Play 模式让 VoxModel 加载 .vox（体素数据加载完成后），\n" +
                 "再执行 Tools/VoxRender/Brick Statistics。", "确定");
             return;
         }
@@ -345,7 +345,7 @@ public static class VoxBrickStats
         sb.AppendLine("## 5. 结论提示");
         sb.AppendLine();
         sb.AppendLine("- 选砖尺寸时优先看 **全满砖占比**（IS 一次 slab 直接 ReportHit 的最快路径）与 **非空砖数**（primitive 数）；");
-        sb.AppendLine("- primitive 数直接决定 BLAS 体量与构建时间，超过 `VOXRT_MAX_BRICKS`(4,000,000) 时插件会拒绝构建并回退 compute；");
+        sb.AppendLine("- primitive 数直接决定 BLAS 体量与构建时间，超过 `VOXRT_MAX_BRICKS`(4,000,000) 时插件会拒绝构建（无光追画面）；");
         sb.AppendLine("- 改 `VOXRT_BRICK_SIZE` 时必须同步改 `voxel_common.hlsli` 的 `VOXRT_DDA_MAX_STEPS`（8 → 24，16 → 48）与 `VoxRTPluginAPI.h` / `VoxRTInterop.cs` 里的常量。");
         return sb.ToString();
     }

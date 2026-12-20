@@ -11,7 +11,7 @@ using UnityEngine.Rendering;
 /// 判定依据 = 当前活动的 GraphicsDeviceType：
 ///   - Vulkan ：RtEligible=true，VoxPathTracer 进入光追通路
 ///   - 其它（D3D11/D3D12/OpenGL）：RtEligible=false，VoxPathTracer 置 Unavailable，
-///     CameraRender 回退到 SVO_PathTracing.compute
+///     CameraRender 不输出 PT（显示 Unity 场景）
 ///
 /// 注意 visibility：**必须 public**。Editor 侧工具（VoxBrickStats 等）编译在
 /// Assembly-CSharp-Editor，与 Assembly-CSharp 是两个程序集，internal 会让它们编译失败。

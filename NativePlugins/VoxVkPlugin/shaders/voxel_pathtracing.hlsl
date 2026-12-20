@@ -26,6 +26,7 @@
 struct FirstHitInfo
 {
     float3 worldPos;        // MV/深度
+    float3 rayDir;          // 首射线方向（世界空间，仅天空 MV 用）
     float3 normal;          // 世界空间法线（RR）
     float3 diffuseAlbedo;   // RR
     float3 specularAlbedo;  // RR
@@ -119,6 +120,7 @@ float3 PathTrace(float3 roWorld, float3 rdWorld, inout uint seed, int maxDepth,
     hitSky = false;
     // 首射线未命中几何体：RR 引导字段取中性值
     fi.worldPos       = float3(0, 0, 0);
+    fi.rayDir         = rdWorld;   // 此时 rdWorld 即主射线方向（后面弹射会改写）
     fi.normal         = float3(0, 0, 1);
     fi.diffuseAlbedo  = float3(0, 0, 0);
     fi.specularAlbedo = float3(0, 0, 0);
@@ -433,9 +435,18 @@ void VoxelPathTrace()
     {
         if (hitSky)
         {
-            // 天空像素：MV=0、深度=远平面、引导面中性值（fi 入口已初始化）
-            g_MotionVector[pixel] = float2(0.0f, 0.0f);
-            g_Depth[pixel]        = 1.0f;
+            // 天空 = 无穷远背景：把主射线方向当作 w=0 的点去乘 VP（平移列自动被消掉），
+            // 得到的就是纯旋转流（平移对无穷远没有视差）；VP 本身含 jitter，帧间 jitter 差
+            // 也一并带上，与几何像素的 MV 口径一致（FlagMVJittered 要求所有像素的 MV 都含 jitter）。
+            // 用方向而非“远点”（origin + dir*D）：结果只取决于比值，没有 D/世界坐标的 fp32 精度问题。
+            float4 curClip  = mul(g_CurVP,  float4(fi.rayDir, 0.0));
+            float4 prevClip = mul(g_PrevVP, float4(fi.rayDir, 0.0));
+            float2 curUV  = curClip.xy  / max(curClip.w,  1e-6f) * 0.5 + 0.5;
+            float2 prevUV = prevClip.xy / max(prevClip.w, 1e-6f) * 0.5 + 0.5;
+            g_MotionVector[pixel] = (prevUV - curUV) * imageSize;
+
+            // 深度仍写远平面；RR 引导面中性值（fi 入口已初始化）
+            g_Depth[pixel] = 1.0f;
             if (g_Flags.x > 0.5f)
             {
                 g_DiffuseAlbedo[pixel]   = float4(fi.diffuseAlbedo, 1.0f);

@@ -18,7 +18,7 @@ using UnityEngine.Rendering;
 ///
 /// 失败策略
 ///   任何一步失败 → Phase.Unavailable + 单次 Debug.LogWarning；此后 TryInitialize / TryBuildScene /
-///   SubmitRender 全部返回 false，CameraRender 自动回退 SVO_PathTracing.compute（原实现完全保留）。
+///   SubmitRender 全部返回 false，CameraRender 本帧不输出 PT（显示 Unity 场景）。
 /// </summary>
 public sealed class VoxPathTracer
 {
@@ -36,7 +36,7 @@ public sealed class VoxPathTracer
     private const int EditRetireFrames = 4;
     /// <summary>单帧最多累积的编辑条数（拖刷一次也就几十条，超限说明异常）。</summary>
     private const int MaxPendingEdits = 1 << 14;
-    /// <summary>Emissive 材质类型判别阈值（与 SVOBuilder.IsValidEmissive 一致）。</summary>
+    /// <summary>Emissive 材质类型判别阈值（MaterialElement.type == 3）。</summary>
     private const float EmissiveTypeValue = 3f;
 
     // ============================================================
@@ -50,7 +50,7 @@ public sealed class VoxPathTracer
         InitPending,   // INIT 已发，等待 RT_GetState 转 INIT_SUCCEEDED
         ScenePending,  // Pipeline 就绪，等待 BUILD_SCENE
         Rendering,     // 场景就绪，可 SubmitRender
-        Unavailable,   // 任意一步失败 → 永久回退 compute
+        Unavailable,   // 任意一步失败 → 永久不可用（不再输出光追画面）
     }
 
     /// <summary>单帧渲染参数（由 CameraRender 填充，避免超长参数表）。</summary>
@@ -123,7 +123,7 @@ public sealed class VoxPathTracer
     /// <summary>当前阶段（只读，供 CameraRender 打日志/调试）。</summary>
     public Phase CurrentPhase => phase;
 
-    /// <summary>是否已彻底不可用（此后恒回退 compute）。</summary>
+    /// <summary>是否已彻底不可用（此后恒不输出光追画面）。</summary>
     public bool IsUnavailable => phase == Phase.Unavailable;
 
     /// <summary>最近一次读取到的插件状态码（调试用）。</summary>
@@ -170,12 +170,11 @@ public sealed class VoxPathTracer
     }
 
     /// <summary>
-    /// 需要时发起 BUILD_SCENE（纯 CPU 砖化 + BLAS/TLAS 构建，仅 SVO 全量重建后执行一次）。
+    /// 需要时发起 BUILD_SCENE（纯 CPU 砖化 + BLAS/TLAS 构建，VoxScene 重新 Bake 后执行一次）。
     /// 返回值 = 插件是否已 READY **且**场景已构建；发起构建的这一帧返回 false，
-    /// 让 CameraRender 当帧回退 compute，下一帧再切到光追。
+    /// CameraRender 当帧不输出 PT，下一帧再开始光追渲染。
     ///
-    /// 说明：rootMin 由本方法按「活跃体素最小角」自算，与 SVOBuilder.Build 的 Phase 1 规则、
-    /// 以及插件内部的自算结果三方完全一致，因此无需从 SVOBuilder 读私有字段。
+    /// 说明：rootMin 由本方法按「活跃体素最小角」自算，与插件内部的自算结果完全一致。
     /// </summary>
     public bool TryBuildScene(IReadOnlyList<VoxelElement> voxels,
                               IReadOnlyList<MaterialElement> materials,
@@ -205,7 +204,7 @@ public sealed class VoxPathTracer
         }
 
         if (!sceneDirty) return false;                                  // INIT 尚未完成
-        // INIT_SUCCEEDED = 首次构建；READY = SVO 全量重建后重新构建（插件内部会先释放旧场景）
+        // INIT_SUCCEEDED = 首次构建；READY = 场景重建后重新构建（插件内部会先释放旧场景）
         if (lastState != VoxRTInterop.StateInitSucceeded &&
             lastState != VoxRTInterop.StateReady) return false;
 
@@ -221,7 +220,7 @@ public sealed class VoxPathTracer
     /// <summary>
     /// 往调用方传入的 CommandBuffer 追加 [UPDATE_VOXELS]（若有累积编辑）+ [RENDER]。
     /// **不自己 Execute**：由 CameraRender 与 DLSS evaluate 合并到同一条 CB 后统一提交。
-    /// 返回 false 时调用方必须走 compute 分支。
+    /// 返回 false 时本帧不输出 PT（调用方回退 Unity 场景显示）。
     /// </summary>
     public bool SubmitRender(CommandBuffer cb, in RenderParams p)
     {
@@ -271,7 +270,7 @@ public sealed class VoxPathTracer
         pendingEdits.Add(matIndex);
     }
 
-    /// <summary>标记场景需要重建（SVO 全量重建后调用）。下次 TryBuildScene 会重发 BUILD_SCENE。</summary>
+    /// <summary>标记场景需要重建（VoxScene 重新 Bake 后调用）。下次 TryBuildScene 会重发 BUILD_SCENE。</summary>
     public void RequestSceneRebuild()
     {
         sceneDirty = true;
@@ -402,7 +401,7 @@ public sealed class VoxPathTracer
     {
         if (phase == Phase.Unavailable) return;   // 只记一次，避免拖垮帧率
         phase = Phase.Unavailable;
-        Debug.LogWarning($"[VoxPathTracer] {reason} → 回退 SVO_PathTracing.compute");
+        Debug.LogWarning($"[VoxPathTracer] {reason} → 光追不可用（显示 Unity 场景）");
     }
 
     private void SetPhase(Phase next)
@@ -485,7 +484,7 @@ public sealed class VoxPathTracer
             return;
         }
 
-        // ---- 2. 自发光 NEE 光源表（与 SVOBuilder.RebuildEmissiveLights 同算法、同数据格式）----
+        // ---- 2. 自发光 NEE 光源表（alias method，按功率加权采样）----
         int emissiveCount = emissiveIdx.Count;
         float emissivePower = 0f;
         double powerSum = 0.0;
@@ -524,7 +523,7 @@ public sealed class VoxPathTracer
                     lightFlat[k * 4 + 0] = c.x - mnx;   // 与 shader 的 grid 空间一致
                     lightFlat[k * 4 + 1] = c.y - mny;
                     lightFlat[k * 4 + 2] = c.z - mnz;
-                    // ⚠ 与 SVOBuilder 一致：w 写 (float)materialIndex，
+                    // ⚠ w 写 (float)materialIndex，
                     //   shader 侧必须用 (int)(w+0.5) 取索引，不能用 asint 按位重解释
                     lightFlat[k * 4 + 3] = voxels[emissiveIdx[k]].materialIndex;
                     aliasFlat[k * 2 + 0] = probs[k];
@@ -610,7 +609,7 @@ public sealed class VoxPathTracer
 
     /// <summary>
     /// 构建 alias method 采样表（Vose's alias method）。
-    /// 与 SVOBuilder.BuildAliasTable 逐行等价，保证两后端 NEE 选点分布一致（便于对拍）。
+    /// 输入 probs[] 为归一化概率（和为 1），aliases[] 输出别名索引。
     /// </summary>
     private static void BuildAliasTable(float[] probs, int[] aliases)
     {

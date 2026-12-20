@@ -8,32 +8,20 @@ using UnityEngine.Rendering;
 /// <summary>
 /// 体素路径追踪渲染管线（挂载到 Camera 上）。
 ///
-/// 两条后端，由 pathTracingBackend 决定：
-///   RayTracing — Vulkan 硬件光追（VoxVkPlugin.dll + voxel_pathtracing.spv）
-///   Compute    — SVO_PathTracing.compute（原实现，冻结保留，用于 A/B 对拍与回退）
+/// 唯一后端：Vulkan 硬件光追（VoxVkPlugin.dll + voxel_pathtracing.spv）。
 ///
 /// 使用方式：
 ///   1. 将本组件挂到 Main Camera 上
-///   2. 拖入 SVO_PathTracing.compute（仅 compute 后端需要）
-///   3. 场景中放一个 Directional Light
+///   2. 场景中放一个 Directional Light
 /// </summary>
 // [ExecuteInEditMode]
 public class CameraRender : MonoBehaviour
 {
-    [Tooltip("SVO 路径追踪计算着色器（拖入 SVO_PathTracing.compute，仅 compute 后端需要）")]
-    public ComputeShader svoPathTracing;
-
     [Header("Path Tracing")]
     [Range(1, 16)] public int maxBounceDepth = 4;
 
-    [Header("Path Tracing Backend")]
-    [Tooltip("光追：8³ 砖块 AABB + Intersection Shader 无栈 DDA（Vulkan 硬件光追，需 VoxVkPlugin.dll + voxel_pathtracing.spv）；\n" +
-             "Compute：SVO_PathTracing.compute（原实现，冻结保留，用于 A/B 对拍与回退）；\n" +
-             "Auto：优先光追，不可用自动回退 Compute")]
-    public PathTracingBackend pathTracingBackend = PathTracingBackend.Auto;
-
     [Tooltip("光追渲染时关闭 Unity 自身场景渲染（cullingMask=0 + 关闭相机 Skybox），省掉无用的场景 Pass；" +
-             "组件禁用或切回 Compute 时自动恢复")]
+             "组件禁用或光追不可用时自动恢复")]
     public bool suppressUnitySceneRender = true;
 
     [Header("Sky (Path Tracing)")]
@@ -47,9 +35,6 @@ public class CameraRender : MonoBehaviour
     public Color skySolidColor = new Color(0.05f, 0.06f, 0.08f, 1f);
 
     public enum SkySource { Auto, SolidColor }
-
-    /// <summary>PathTracing 后端选择。</summary>
-    public enum PathTracingBackend { Auto, RayTracing, Compute }
 
     [Header("DLSS")]
     [Tooltip("启用 DLSS 降噪（RR/SR 均可按档位超分）；插件不可用时自动回退时域累积")]
@@ -69,13 +54,14 @@ public class CameraRender : MonoBehaviour
 
     private Camera cam;
 
-    // SVO 构建状态
-    private bool svoBuilt = false;
-    // VoxScene 最近一次已构建的版本号（每次 VoxScene.Bake 自增 → 丢弃旧 SVO 重建）
+    // 体素场景就绪状态（VoxDataProvider 有已加载资产）
+    private bool sceneReady = false;
+    // VoxScene 最近一次已构建的版本号（每次 VoxScene.Bake 自增 → 丢弃旧场景重建）
     private int lastSceneVersion = -1;
 
-    // SVO 路径追踪 RT
+    // 路径追踪 RT
     private RenderTexture pathTracingRT;
+    private bool pathTracingRendered;   // 本帧光追是否真的输出（决定 OnRenderImage 显示 PT 结果还是 Unity 场景）
     private int pathTracingFrameCount = 0;
     private Matrix4x4 prevViewMatrix;
     private Matrix4x4 prevProjMatrix;
@@ -116,6 +102,7 @@ public class CameraRender : MonoBehaviour
     private bool dlssRRBlocked = false;
     private int  dlssState = DLSSInterop.StateNotInitialized;
     private int  haltonIndex = 0;
+    private int  lastJitterPhaseCount = 0;    // 上次使用的相位数量（档位变化 → 重置 haltonIndex）
     private Matrix4x4 prevJitteredVP = Matrix4x4.identity;
     private RenderTexture motionVectorRT;     // RGFloat：像素空间 MV
     private RenderTexture depthRT;            // RFloat：hardware depth
@@ -144,10 +131,6 @@ public class CameraRender : MonoBehaviour
     private RenderTexture specularAlbedoRT;
     private RenderTexture normalRoughnessRT;  // xyz=世界法线, w=roughness
 
-    // DLSS keyword 变体（SVO_PathTracing.compute 的 multi_compile_local）
-    private const string DlssOnKeyword = "DLSS_ON";
-    private const string DlssRrKeyword = "DLSS_RR";
-
     void OnEnable()
     {
         cam = GetComponent<Camera>();
@@ -163,11 +146,10 @@ public class CameraRender : MonoBehaviour
         dlssInitMs = -1;
         dlssCreateMs = -1;
 
-        // ---- 光追后端：新建状态机 + 订阅体素删除事件（SVOBuilder 仅追加，无订阅者时零开销）----
+        // ---- 光追后端：新建状态机 ----
         // LogBanner 只打一行：确认"当前图形 API → 哪个插件 DLL"，排查时先看这一行。
         VoxBackend.LogBanner();
         pathTracer = new VoxPathTracer();
-        SVOBuilder.VoxelRemoved += OnVoxelRemoved;
 
         // 新状态机 = 重新跑一遍启动序列（首帧渲染回调里按顺序一次做完，见 RunStartupSequence）
         startupDone = false;
@@ -178,7 +160,6 @@ public class CameraRender : MonoBehaviour
         // 先恢复 Unity 侧场景渲染（否则禁用后相机依旧是空场景）
         SetUnitySceneSuppressed(false);
 
-        SVOBuilder.VoxelRemoved -= OnVoxelRemoved;
         if (pathTracer != null) { pathTracer.Shutdown(); pathTracer = null; }
 
         ReleaseDLSS();
@@ -189,8 +170,8 @@ public class CameraRender : MonoBehaviour
             skyCubeCache = null;
             skyCubeCacheSrc = null;
         }
-        SVOBuilder.Release();
-        svoBuilt = false;
+        sceneReady = false;
+        pathTracingRendered = false;
         startupDone = false;
 
         if (pathTracingRT != null)
@@ -214,40 +195,34 @@ public class CameraRender : MonoBehaviour
         }
 
         // ---- 运行期维护（只有这三件）----
-        TryBuildSVO();          // VoxScene 重新 Bake → 丢旧 SVO 重建；体素编辑 → 增量下发
+        TryPrepareScene();      // VoxScene 重新 Bake → 丢旧场景重建
         FlushRetiredRTs();      // 原生插件引用过的 RT 延迟释放
 
-        if (svoBuilt) DispatchSVOPathTracingPre();
+        if (sceneReady) DispatchPathTracingFrame();
     }
 
     /// <summary>
-    /// 检查是否需要构建 SVO：VoxDataProvider 有已加载资产且尚未构建。
-    /// 返回 true = SVO 已就绪（启动序列据此判断能不能进下一步）。
+    /// 检查体素场景是否就绪：VoxDataProvider 有已加载资产。
+    /// VoxScene 重新 Bake 过 → 标记光追场景需要重建（插件未就绪/不可用时静默忽略）。
+    /// 返回 true = 场景已就绪（启动序列据此判断能不能进下一步）。
     /// </summary>
-    bool TryBuildSVO()
+    bool TryPrepareScene()
     {
-        // VoxScene 重新 Bake 过 → 丢旧 SVO，走完整重建
+        // VoxScene 重新 Bake 过 → 丢旧场景，走完整重建
         int ver = VoxScene.BakedVersion;
         if (ver != lastSceneVersion)
         {
             lastSceneVersion = ver;
-            if (svoBuilt)
-            {
-                SVOBuilder.Release();
-                svoBuilt = false;
-            }
+            sceneReady = false;
+            if (pathTracer != null) pathTracer.RequestSceneRebuild();
         }
 
-        if (svoBuilt) return true;
+        if (sceneReady) return true;
         var provider = VoxDataProvider.Instance;
         if (provider == null) return false;
         if (provider.voxelElements.Count == 0) return false;
 
-        SVOBuilder.Build(provider.Assets, ResolveVoxelScale());
-        svoBuilt = true;
-
-        // 光追后端：标记场景需要重建（插件未就绪/不可用时静默忽略，不影响 svoBuilt）
-        if (pathTracer != null) pathTracer.RequestSceneRebuild();
+        sceneReady = true;
         return true;
     }
 
@@ -268,7 +243,7 @@ public class CameraRender : MonoBehaviour
     }
 
     // ============================================================
-    //  启动序列：SVO → 光追 INIT → DLSS INIT/CreateFeature → 光追 BUILD_SCENE
+    //  启动序列：体素数据 → 光追 INIT → DLSS INIT/CreateFeature → 光追 BUILD_SCENE
     //
     //  只在**第一个渲染回调**里跑一次，跑完 startupDone = true，此后 OnPreRender 只剩
     //  「运行期维护 + RENDER」。初始化不再散在渲染循环里，也不再靠跨帧守卫互相让路。
@@ -302,22 +277,21 @@ public class CameraRender : MonoBehaviour
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
-        // 1. SVO：CPU 砖化 + 上传。体素数据还没加载好就等下一帧（唯一会跨帧等待的点）。
-        if (!TryBuildSVO()) return;
-        long msSvo = sw.ElapsedMilliseconds;
-        Debug.Log($"[CameraRender] 启动 1/4 · SVO 构建完成：{msSvo} ms");
+        // 1. 体素场景数据就绪。体素数据还没加载好就等下一帧（唯一会跨帧等待的点）。
+        if (!TryPrepareScene()) return;
+        long msData = sw.ElapsedMilliseconds;
+        Debug.Log($"[CameraRender] 启动 1/4 · 体素数据就绪：{msData} ms");
 
         int w = cam.pixelWidth, h = cam.pixelHeight;
         if (w <= 0 || h <= 0) return;
 
-        // 2. 光追 INIT（纯 Compute 后端跳过，省掉 BLAS/TLAS 的内存与构建时间）。
+        // 2. 光追 INIT。
         //    无论就绪与否都**继续往下走**，不在这里等：未就绪/失败 → 跳过 BUILD_SCENE，
-        //    由运行期的 DispatchPathTracing 每帧重试 INIT 并在当帧回退 compute（历史路径，长期验证过）。
+        //    由运行期的 DispatchPathTracing 每帧重试 INIT。
         //    在这等会把“插件状态没置上”的根因掩盖成“再等几帧”，还会连带阻塞后面的 DLSS。
         long t0 = sw.ElapsedMilliseconds;
         // 非 Vulkan 时插件里 RT 永远不会就绪（VoxBackend.RtEligible 的契约），别白跑一次 INIT
-        bool rtSkipped = pathTracingBackend == PathTracingBackend.Compute ||
-                         pathTracer == null || !VoxBackend.RtEligible;
+        bool rtSkipped = pathTracer == null || !VoxBackend.RtEligible;
         bool rtUsable = false;
         if (!rtSkipped) rtUsable = TryInitializeNow(pathTracer, w, h);
         long msRtInit = sw.ElapsedMilliseconds - t0;
@@ -337,7 +311,7 @@ public class CameraRender : MonoBehaviour
         bool sceneOk = false;
         if (rtUsable && provider != null)
             sceneOk = TryBuildSceneNow(pathTracer, provider.voxelElements, provider.materialElements,
-                                       SVOBuilder.VoxelWorldSize);
+                                       ResolveVoxelScale());
         long msScene = sw.ElapsedMilliseconds - t0;
         Debug.Log($"[CameraRender] 启动 4/4 · 光追 BUILD_SCENE：{msScene} ms" +
                   $"（{(sceneOk ? "场景就绪" : (rtUsable ? "失败" : "跳过：光追未就绪"))}）");
@@ -345,7 +319,7 @@ public class CameraRender : MonoBehaviour
         startupDone = true;
         string rt = (pathTracer != null) ? pathTracer.CurrentPhase.ToString() : "未创建";
         Debug.Log($"[CameraRender] 启动序列完成（{VoxBackend.Name}）总耗时 {sw.ElapsedMilliseconds} ms" +
-                  $" = SVO {msSvo} + 光追INIT {msRtInit} + DLSS {msDlss} + BUILD_SCENE {msScene}；" +
+                  $" = 体素 {msData} + 光追INIT {msRtInit} + DLSS {msDlss} + BUILD_SCENE {msScene}；" +
                   $"光追={rt}，DLSS state={dlssState}；此后每帧只做 RENDER");
     }
 
@@ -354,7 +328,7 @@ public class CameraRender : MonoBehaviour
 
     /// <summary>
     /// 光追 INIT 结果的可读原因。把四种情况分开：
-    ///   后端=Compute / VoxPathTracer 未创建 / 永久失败(Unavailable) / 尚未就绪。
+    ///   VoxPathTracer 未创建 / 非 Vulkan / 永久失败(Unavailable) / 尚未就绪。
     /// 旧实现只打一个布尔，把“还没就绪”和“初始化失败”显示成同一句“不可用”，
     /// 排查时分不清是配置问题还是时机问题。
     /// </summary>
@@ -362,7 +336,6 @@ public class CameraRender : MonoBehaviour
     {
         if (skipped)
         {
-            if (pathTracingBackend == PathTracingBackend.Compute) return "跳过：后端=Compute";
             if (pathTracer == null) return "跳过：VoxPathTracer 未创建";
             return $"跳过：当前图形 API={SystemInfo.graphicsDeviceType}（需 Vulkan）";
         }
@@ -459,6 +432,13 @@ public class CameraRender : MonoBehaviour
 
     void OnRenderImage(RenderTexture src, RenderTexture dest)
     {
+        // 光追本帧没有输出（未就绪 / 非 Vulkan / 插件失败）→ 直接显示 Unity 场景
+        if (!pathTracingRendered)
+        {
+            Graphics.Blit(src, dest);
+            return;
+        }
+
         // DLSS 就绪时展示重建输出；否则展示时域累积结果（回退）
         RenderTexture presentRT = (dlssState == DLSSInterop.StateFeatureReady && dlssOutputRT != null)
             ? dlssOutputRT : pathTracingRT;
@@ -483,9 +463,7 @@ public class CameraRender : MonoBehaviour
     //      present=1  强制显示 pathTracingRT（绕开 DLSS，看 1spp 原始输出）
     //      present=0  按 DLSS 状态自动选择（默认）
     //
-    //  ⚠ 这里**不**读 backend：pathTracingBackend 只由 Inspector 决定。
-    //    （曾经用 cfg 的 backend= 覆写它，导致 Inspector 上手工选的 Compute
-    //      每次 Play 都被改回 Auto。）
+    //  ⚠ 这里只读 present=；后端固定为 Vulkan 硬件光追，无 backend 配置项。
     // ============================================================
     private static int csPresentOverride = 0;
     private int csCfgTick = 0;
@@ -521,29 +499,16 @@ public class CameraRender : MonoBehaviour
 
     /// <summary>
     /// 在 OnPreRender 中调度路径追踪，渲染到 pathTracingRT。
-    /// 后端分派：光追优先（Auto/RayTracing），任一步失败自动回退到下方的 SVO_PathTracing.compute 实现。
-    /// 共享前置（DLSS 状态机 / RT 尺寸 / jitter / 光照采集 / 累积帧计数）两后端完全一致。
+    /// 唯一路径：Vulkan 硬件光追（VoxVkPlugin.dll）。光追不可用时本帧不输出 PT 结果，
+    /// 由 OnRenderImage 回退显示 Unity 场景。
     /// </summary>
-    void DispatchSVOPathTracingPre()
+    void DispatchPathTracingFrame()
     {
         if (cam == null) return;
 
         int w = cam.pixelWidth;
         int h = cam.pixelHeight;
         if (w <= 0 || h <= 0) return;
-
-        // compute 后端需要 CSMain；光追后端不依赖计算着色器（未拖入 svoPathTracing 也能跑）
-        bool rtEligible = pathTracingBackend != PathTracingBackend.Compute;
-        int kernel = (svoPathTracing != null) ? svoPathTracing.FindKernel("CSMain") : -1;
-        if (!rtEligible)
-        {
-            if (svoPathTracing == null) return;
-            if (kernel < 0)
-            {
-                Debug.LogError("[PathTracing] 计算着色器找不到 CSMain kernel");
-                return;
-            }
-        }
 
         // ---- DLSS 状态机推进（INIT → CREATE → READY，失败自动回退时域累积）----
         // 必须先推进：档位决定的内部渲染分辨率决定 PT RT 尺寸
@@ -626,7 +591,15 @@ public class CameraRender : MonoBehaviour
         Matrix4x4 projMatrix = cam.projectionMatrix;
         if (useDLSS)
         {
-            int phase = haltonIndex % 8 + 1;
+            // 相位数量按实际生效档位取（guide 3.7.1.1：TotalPhases = 8 * 缩放比²）。
+            // 内部渲染分辨率越低，一个输出像素覆盖的渲染像素越多，需要更多相位才能铺满亚像素采样。
+            int phaseCount = JitterPhaseCount();
+            if (phaseCount != lastJitterPhaseCount)
+            {
+                lastJitterPhaseCount = phaseCount;
+                haltonIndex = 0;   // 档位变化 → 相位表变了，从头开始铺
+            }
+            int phase = haltonIndex % phaseCount + 1;
             jx = Halton(phase, 2) - 0.5f;
             jy = Halton(phase, 3) - 0.5f;
             projMatrix.m02 += 2f * jx / renderW;   // 像素空间 jitter → NDC（内部渲染分辨率）
@@ -634,95 +607,24 @@ public class CameraRender : MonoBehaviour
         }
         haltonIndex++;
 
-        // ---- 光追后端：共享前置已全部就绪，单条 CB 内完成 [UPDATE_VOXELS]+[RENDER]+[DLSS evaluate] ----
-        if (rtEligible && DispatchPathTracing(renderW, renderH, useDLSS, useRR,
-                jx, jy, projMatrix, currentProj, sunDir, sunColor, hasSun))
-        {
-            return;
-        }
+        // ---- 光追：共享前置已全部就绪，单条 CB 内完成 [UPDATE_VOXELS]+[RENDER]+[DLSS evaluate] ----
+        pathTracingRendered = DispatchPathTracing(renderW, renderH, useDLSS, useRR,
+                jx, jy, projMatrix, currentProj, sunDir, sunColor, hasSun);
+        if (pathTracingRendered) return;
 
-        // 走到这里 = 光追不可用（或档位为 Compute）→ 恢复 Unity 场景渲染并回退 compute 实现
+        // 走到这里 = 光追不可用（非 Vulkan / 插件未就绪或失败）→ 恢复 Unity 场景渲染，本帧不输出 PT
         SetUnitySceneSuppressed(false);
-        if (svoPathTracing == null || kernel < 0) return;
-
-        try
-        {
-            Matrix4x4 viewToClip = GL.GetGPUProjectionMatrix(projMatrix, false);
-            Matrix4x4 vp = viewToClip * cam.worldToCameraMatrix;
-            svoPathTracing.SetMatrix("_InverseVP", vp.inverse);
-            svoPathTracing.SetMatrix("_CurVP", vp);
-            svoPathTracing.SetMatrix("_PrevVP", prevJitteredVP);
-            svoPathTracing.SetVector("_CameraPos", cam.transform.position);
-            // DLSS 变体切换：未启用时变体不含 DLSS UAV，无绑定要求（消除 not set 警告）
-            if (useRR) svoPathTracing.EnableKeyword(DlssRrKeyword);
-            else       svoPathTracing.DisableKeyword(DlssRrKeyword);
-            if (useSR) svoPathTracing.EnableKeyword(DlssOnKeyword);
-            else       svoPathTracing.DisableKeyword(DlssOnKeyword);
-            svoPathTracing.SetTexture(kernel, "_PathTracingResult", pathTracingRT);
-            if (useDLSS)
-            {
-                svoPathTracing.SetTexture(kernel, "_MotionVectorRT", motionVectorRT);
-                svoPathTracing.SetTexture(kernel, "_DepthRT", depthRT);
-            }
-            if (useRR)
-            {
-                svoPathTracing.SetTexture(kernel, "_DiffuseAlbedoRT", diffuseAlbedoRT);
-                svoPathTracing.SetTexture(kernel, "_SpecularAlbedoRT", specularAlbedoRT);
-                svoPathTracing.SetTexture(kernel, "_NormalRoughnessRT", normalRoughnessRT);
-            }
-
-            // 天空盒（与光追分支共用同一解析：支持 Skybox/Cubemap 与 Skybox/6 Sided；
-            // 解析不到时退回 skySolidColor，不再用硬编码亮色 —— 那会把全黑天空盒变成全白）
-            Vector3 skyColor = new Vector3(skySolidColor.r, skySolidColor.g, skySolidColor.b);
-            Cubemap skyCubemap = ResolveSkyCubemap();
-            if (skyCubemap != null)
-            {
-                svoPathTracing.SetTexture(kernel, "_SkyboxTex", skyCubemap);
-                svoPathTracing.SetFloat("_HasSkyCube", 1.0f);
-            }
-            else
-            {
-                svoPathTracing.SetFloat("_HasSkyCube", 0.0f);
-            }
-            svoPathTracing.SetVector("_SkyColor", skyColor);
-
-            // 方向光（太阳）
-            svoPathTracing.SetVector("_SunDir", sunDir);
-            svoPathTracing.SetVector("_SunColor", sunColor);
-            svoPathTracing.SetFloat("_HasSun", hasSun ? 1.0f : 0.0f);
-
-            // 路径追踪参数
-            svoPathTracing.SetInt("_MaxDepth", maxBounceDepth);
-            svoPathTracing.SetInt("_FrameCount", pathTracingFrameCount);
-
-            uint tgX, tgY, tgZ;
-            svoPathTracing.GetKernelThreadGroupSizes(kernel, out tgX, out tgY, out tgZ);
-            svoPathTracing.Dispatch(kernel, Mathf.CeilToInt(renderW / (float)tgX), Mathf.CeilToInt(renderH / (float)tgY), 1);
-
-            pathTracingFrameCount++;
-
-            // ---- DLSS evaluate（渲染线程执行，严格位于 dispatch 之后）----
-            // RR 的 W2V/V2C 必须不含抖动（NGX 约定 "All matrices should NOT contain temporal AA jitter offset"）：
-            // 抖动已由 InJitterOffset 单独传入，若把抖动烘进 V2C，RR 内部反投影会逐帧错位 → 静态区域抖动
-            if (useDLSS) IssueDLSSEvaluate(renderW, renderH, jx, jy, GL.GetGPUProjectionMatrix(currentProj, false));
-
-            prevJitteredVP = vp;
-        }
-        catch (System.Exception ex)
-        {
-            Debug.LogError($"[PathTracing] 计算着色器调度失败: {ex.Message}");
-        }
     }
 
     // ============================================================
     //  光追后端（VoxVkPlugin.dll）
-    //  原则：任何一步失败都返回 false → 调用方自动回退 compute，不抛异常不崩溃
+    //  原则：任何一步失败都返回 false → 本帧不输出 PT（Unity 场景正常显示），不抛异常不崩溃
     // ============================================================
 
     /// <summary>
     /// 光追后端单帧提交：把 [UPDATE_VOXELS] + [RENDER] + DLSS evaluate 合并到同一条 CommandBuffer。
-    /// 返回 true = 本帧已由光追渲染；false = 调用方回退 compute 分支。
-    /// 参数全部来自 DispatchSVOPathTracingPre 已算好的共享前置状态（保证两后端输入逐字段一致，方便对拍）。
+    /// 返回 true = 本帧已由光追渲染；false = 本帧不输出 PT。
+    /// 参数来自 DispatchPathTracingFrame 已算好的共享前置状态。
     /// </summary>
     bool DispatchPathTracing(int renderW, int renderH, bool useDLSS, bool useRR,
                                 float jx, float jy, Matrix4x4 jitteredProj, Matrix4x4 plainProj,
@@ -730,14 +632,14 @@ public class CameraRender : MonoBehaviour
     {
         if (pathTracer == null || pathTracer.IsUnavailable || pathTracingRT == null) return false;
 
-        // ---- 初始化 / 场景构建状态机（各自只发一次事件，当帧返回 false 回退 compute）----
+        // ---- 初始化 / 场景构建状态机（各自只发一次事件，未就绪时本帧返回 false）----
         if (!pathTracer.TryInitialize(cam.pixelWidth, cam.pixelHeight)) return false;
         var provider = VoxDataProvider.Instance;
         if (provider == null) return false;
-        if (!pathTracer.TryBuildScene(provider.voxelElements, provider.materialElements, SVOBuilder.VoxelWorldSize))
+        if (!pathTracer.TryBuildScene(provider.voxelElements, provider.materialElements, ResolveVoxelScale()))
             return false;
 
-        // ---- 天空盒（与 compute 分支共用同一解析：Skybox/Cubemap 与 Skybox/6 Sided 均可；
+        // ---- 天空盒（支持 Skybox/Cubemap 与 Skybox/6 Sided；
         //      解析不到时退回 skySolidColor；插件侧只在完全无天空贴图时才用内部黑兜底）----
         Vector3 skyColor = new Vector3(skySolidColor.r, skySolidColor.g, skySolidColor.b);
         Cubemap skyCubemap = ResolveSkyCubemap();
@@ -966,7 +868,7 @@ public class CameraRender : MonoBehaviour
     /// <summary>
     /// 光追渲染时抑制 Unity 自身的场景渲染（cullingMask=0 + 关闭相机 Skybox）。
     /// 幂等；suppressUnitySceneRender 关闭时永不抑制。只在光追真正接管画面后才生效，
-    /// 避免 compute 回退路径因 pathTracingRT 未就绪而黑屏。
+    /// 避免光追未就绪时 Unity 场景被抑制而黑屏。
     /// </summary>
     void SetUnitySceneSuppressed(bool suppress)
     {
@@ -991,21 +893,6 @@ public class CameraRender : MonoBehaviour
             cam.clearFlags = camSavedClearFlags;
             if (camSkybox != null) camSkybox.enabled = true;
         }
-    }
-
-    /// <summary>
-    /// 体素删除通知（供 VoxelEditor 等外部显式调用；SVOBuilder 内部已通过静态事件自动转发）。
-    /// scenePos 为场景空间绝对整数体素坐标（= VoxelElement.worldPos）；matIndex &lt; 0 = 删除。
-    /// </summary>
-    public void NotifyVoxelRemoved(Vector3Int scenePos, int matIndex = -1)
-    {
-        if (pathTracer != null) pathTracer.NotifyVoxelRemoved(scenePos, matIndex);
-    }
-
-    /// <summary>SVOBuilder 体素删除事件转发（只累积增量，下一帧随 UPDATE_VOXELS 一次性发出）。</summary>
-    void OnVoxelRemoved(Vector3Int scenePos, int matIndex)
-    {
-        if (pathTracer != null) pathTracer.NotifyVoxelRemoved(scenePos, matIndex);
     }
 
     // ============================================================
@@ -1370,6 +1257,24 @@ public class CameraRender : MonoBehaviour
             case DLSSQualityMode.Performance:      return DLSSInterop.QualityMaxPerf;
             case DLSSQualityMode.UltraPerformance: return DLSSInterop.QualityUltraPerf;
             default:                               return DLSSInterop.QualityDLAA;
+        }
+    }
+
+    /// <summary>
+    /// 子像素 jitter 的相位数量：按实际生效档位取 guide 3.7.1.1 的推荐值
+    /// （TotalPhases = BasePhaseCount(8) * (TargetResolution / RenderResolution)^2）。
+    /// </summary>
+    int JitterPhaseCount()
+    {
+        int q = dlssResolvedQuality != int.MinValue ? dlssResolvedQuality : CurrentPerfQuality();
+        switch (q)
+        {
+            case DLSSInterop.QualityUltraPerf:    return 72;   // 3.0x
+            case DLSSInterop.QualityMaxPerf:      return 32;   // 2.0x (Performance)
+            case DLSSInterop.QualityBalanced:     return 24;   // 1.724x
+            case DLSSInterop.QualityMaxQuality:   return 18;   // 1.5x (Quality)
+            case DLSSInterop.QualityUltraQuality: return 12;   // ~1.2x（guide 表未列，按面积比推）
+            default:                              return 8;    // DLAA / 未知
         }
     }
 

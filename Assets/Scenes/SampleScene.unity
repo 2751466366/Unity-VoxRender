@@ -280,7 +280,6 @@ GameObject:
   - component: {fileID: 963194226}
   - component: {fileID: 963194229}
   - component: {fileID: 963194230}
-  - component: {fileID: 963194231}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -390,33 +389,13 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 21f44afd6d9c0a34e82dbbd3cfa853d9, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  svoPathTracing: {fileID: 7200000, guid: 408e275a38cb6894c88c9ebaf9b44fe1, type: 3}
   maxBounceDepth: 3
-  pathTracingBackend: 1
   suppressUnitySceneRender: 1
   skySource: 0
   skySolidColor: {r: 0.05, g: 0.06, b: 0.08, a: 1}
   enableDLSS: 1
   dlssMode: 1
   dlssQuality: 5
---- !u!114 &963194231
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 963194225}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 431ac309bfbb43643ae84f276f219dd7, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
-  enableRemoval: 0
-  resetAccumulation: 0
-  drawHitGizmo: 1
-  verboseLogging: 1
-  enableDragBrush: 1
-  dragSampleStepPixels: 4
 --- !u!1 &1171443738
 GameObject:
   m_ObjectHideFlags: 0
