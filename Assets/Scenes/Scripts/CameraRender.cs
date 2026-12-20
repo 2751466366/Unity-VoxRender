@@ -162,6 +162,9 @@ public class CameraRender : MonoBehaviour
 
         if (pathTracer != null) { pathTracer.Shutdown(); pathTracer = null; }
 
+        // 释放运行时体素世界的静态引用（退出 Play / 禁用相机时尽早释放大对象，避免退出卡顿）
+        VoxelWorld.ClearActive();
+
         ReleaseDLSS();
         ReleaseRetiredRTsImmediate();   // 组件已禁用，不会再有新命令引用这些 RT
         if (skyCubeCache != null)
@@ -214,6 +217,7 @@ public class CameraRender : MonoBehaviour
         {
             lastSceneVersion = ver;
             sceneReady = false;
+            VoxelWorld.ClearActive();   // 旧运行时体素世界失效（数据就绪后在下面重建）
             if (pathTracer != null) pathTracer.RequestSceneRebuild();
         }
 
@@ -221,6 +225,10 @@ public class CameraRender : MonoBehaviour
         var provider = VoxDataProvider.Instance;
         if (provider == null) return false;
         if (provider.voxelElements.Count == 0) return false;
+
+        // P0：运行时体素世界（C# 权威静态网格，与插件 BUILD_SCENE 砖化同源）。
+        // 只在首次就绪 / VoxScene 重新 Bake 后构建一次；后续删除走 VoxelWorld.RemoveBrush。
+        VoxelWorld.Build(provider.voxelElements, ResolveVoxelScale());
 
         sceneReady = true;
         return true;

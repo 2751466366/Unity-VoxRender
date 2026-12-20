@@ -13,6 +13,16 @@ public struct VoxelElement
     public int        materialIndex;  // 指向 VoxAsset.materialElements (0-based)；< 0 = 墓碑（已删除）
 }
 
+/// <summary>
+/// CPU 体素射线拾取命中结果（见 VoxelWorld.Raycast）。
+/// </summary>
+public struct VoxelHit
+{
+    public Vector3Int scenePos;       // 命中体素最小角（scene-space 整数）
+    public Vector3Int normal;         // 命中面法线（指向体素外侧的整数轴）
+    public int        materialIndex;  // 命中体素材质
+}
+
 /// <summary>材质类型枚举，对应 GPU 着色器中的着色分支。</summary>
 public enum MaterialType { Diffuse, Metal, Glass, Emissive, Cloud, Blend }
 
