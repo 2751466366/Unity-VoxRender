@@ -95,12 +95,15 @@ public class VoxModel : MonoBehaviour
         // 所以先把轴心回退到「旋转后落在最小角的那个角」，再按点旋转。
         Vector3Int pivotRoot = localPosition - VoxAlign.RotatedMinOffset(entryRot, src.bounds.size);
         Vector3Int anchor    = rootPos + VoxAlign.Round(rootRot * (Vector3)pivotRoot);
-        Vector3Int worldMin  = anchor + VoxAlign.RotatedMinOffset(worldRot, src.bounds.size);
+        Vector3Int relMin, relMax;
+        VoxAlign.RotatedVoxelBounds(worldRot, src.bounds.size, out relMin, out relMax);
+        Vector3Int worldMin  = anchor + relMin;
+        Vector3Int worldMax  = anchor + relMax;
 
         provider.EmitPlacement(src, anchor, worldRot, pivot, provider.voxelElements);
         handle = src.handle;
 
-        Debug.Log($"[VoxModel] '{name}' 已放置 '{voxFilePath}'：占地最小角={worldMin}，rot={worldRot.eulerAngles}，" +
-                  $"体素={provider.voxelElements.Count}");
+        Debug.Log($"[VoxModel] '{name}' 已放置 '{voxFilePath}'：占地最小角={worldMin}，最大角={worldMax}，" +
+                  $"rot={worldRot.eulerAngles}，体素={provider.voxelElements.Count}");
     }
 }

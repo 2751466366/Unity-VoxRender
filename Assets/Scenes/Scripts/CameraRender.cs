@@ -70,6 +70,9 @@ public class CameraRender : MonoBehaviour
     private VoxPathTracer pathTracer;
     private bool startupDone;                       // 启动序列（INIT → CreateFeature → BUILD_SCENE）已完成
 
+    /// <summary>光追后端实例（交互层用：删除体素后调 NotifyVoxelRemoved）。未启用/已禁用时为 null。</summary>
+    public VoxPathTracer PathTracer => pathTracer;
+
     // 被原生插件引用过的 RT：延迟释放（原因见 RetireAndClear 上方注释）
     private readonly List<RenderTexture> retiredRTs = new List<RenderTexture>();
     private readonly List<int> retiredRTFrames = new List<int>();

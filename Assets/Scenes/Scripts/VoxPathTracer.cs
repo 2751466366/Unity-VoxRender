@@ -34,8 +34,10 @@ public sealed class VoxPathTracer
     private const int RenderSlotCount = 2;
     /// <summary>编辑增量块延迟释放帧数（远大于命令列表在飞行中的窗口）。</summary>
     private const int EditRetireFrames = 4;
-    /// <summary>单帧最多累积的编辑条数（拖刷一次也就几十条，超限说明异常）。</summary>
-    private const int MaxPendingEdits = 1 << 14;
+    /// <summary>单次 UPDATE_VOXELS 事件最多携带的编辑条数（超出的留到下帧继续发：划线删穿可能一次几万条）。</summary>
+    private const int MaxEditsPerUpdate = 1 << 14;
+    /// <summary>待发编辑队列安全上限（防失控；超出丢弃并告警）。</summary>
+    private const int MaxQueuedEdits = 1 << 21;
     /// <summary>Emissive 材质类型判别阈值（MaterialElement.type == 3）。</summary>
     private const float EmissiveTypeValue = 3f;
 
@@ -113,6 +115,13 @@ public sealed class VoxPathTracer
     private readonly List<int> pendingEdits = new List<int>(256);   // x,y,z,mat 连续存放
     private readonly List<KeyValuePair<int, IntPtr>> retiredEditBlocks = new List<KeyValuePair<int, IntPtr>>();
     private readonly List<int> emissiveIdx = new List<int>();
+
+    // ---- 运行期自发光光源表（删除发光体素后重建 NEE 表）----
+    private MaterialElement[] sceneMaterials;       // BUILD_SCENE 时的材质副本（重建光源表用）
+    private Vector3Int sceneRootMin;                // BUILD_SCENE 推导的 rootMin（光源 grid 坐标 = scenePos - rootMin）
+    private int emissiveCapacity;                   // BUILD_SCENE 分配的 GPU 光源表容量（删除只减不增）
+    private readonly Dictionary<Vector3Int, int> emissiveVoxels = new Dictionary<Vector3Int, int>(); // 运行期仍存在的发光体素：scenePos → matIndex
+    private bool emissiveDirty;                     // 有发光体素被删 → 下一帧 SubmitRender 重建并更新 GPU 光源表
 
     // ---- BUILD_SCENE 的 pin / HGlobal：跨帧释放（渲染线程可能仍在读）----
     private GCHandle buildVoxelPin;
@@ -238,7 +247,10 @@ public sealed class VoxPathTracer
         // 1. 编辑增量必须严格先于 RENDER（同一 CB 内自然有序，且不重建 BLAS）
         if (pendingEdits.Count >= 4) IssueUpdateVoxels(cb);
 
-        // 2. 渲染
+        // 2. 自发光光源表（删除发光体素后重建）同样先于 RENDER
+        if (emissiveDirty) IssueUpdateEmissive(cb);
+
+        // 3. 渲染
         IntPtr descPtr = WriteRenderDesc(p);
         VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventRender, descPtr);
         return true;
@@ -253,12 +265,16 @@ public sealed class VoxPathTracer
     {
         if (phase == Phase.Unavailable) return;
 
-        if (pendingEdits.Count / 4 >= MaxPendingEdits)
+        // 删到自发光体素 → 标记 NEE 光源表需要重建（下一帧 SubmitRender 里随 UPDATE_EMISSIVE 发出）
+        if (emissiveVoxels.Count > 0 && emissiveVoxels.Remove(scenePos))
+            emissiveDirty = true;
+
+        if (pendingEdits.Count / 4 >= MaxQueuedEdits)
         {
             if (!editOverflowLogged)
             {
                 editOverflowLogged = true;
-                Debug.LogWarning($"[VoxPathTracer] 单帧编辑累积超过 {MaxPendingEdits} 条 → 之后的编辑本次丢弃" +
+                Debug.LogWarning($"[VoxPathTracer] 待发编辑超过安全上限 {MaxQueuedEdits} 条 → 超出的编辑本次丢弃" +
                                  "（修改会在下次 BUILD_SCENE 生效）");
             }
             return;
@@ -310,6 +326,10 @@ public sealed class VoxPathTracer
 
         pendingEdits.Clear();
         emissiveIdx.Clear();
+        emissiveVoxels.Clear();
+        sceneMaterials = null;
+        emissiveCapacity = 0;
+        emissiveDirty = false;
         renderSlotIdx = 0;
         voxelDeltaIdx = 0;
         frameCounter = 0;
@@ -453,10 +473,13 @@ public sealed class VoxPathTracer
         var sw = System.Diagnostics.Stopwatch.StartNew();
         renderFrameCount = 0;   // 新场景 = 新累积，帧号从 0 重新开始
 
-        // ---- 1. 一次遍历：求 rootMin（活跃体素最小角）+ 收集发光体素索引 ----
+        // ---- 1. 一次遍历：求活跃体素包围盒（rootMin=最小角，m* = 最大角，均含）+ 收集发光体素索引 ----
         int mnx = 0, mny = 0, mnz = 0;
+        int mxx = 0, mxy = 0, mxz = 0;
         bool anyActive = false;
         emissiveIdx.Clear();
+        emissiveVoxels.Clear();
+        emissiveDirty = false;
 
         int n = voxels.Count;
         for (int i = 0; i < n; i++)
@@ -466,16 +489,20 @@ public sealed class VoxPathTracer
             Vector3Int c = v.worldPos;
             if (!anyActive)
             {
-                mnx = c.x; mny = c.y; mnz = c.z;
+                mnx = mxx = c.x; mny = mxy = c.y; mnz = mxz = c.z;
                 anyActive = true;
             }
             else
             {
-                if (c.x < mnx) mnx = c.x;
-                if (c.y < mny) mny = c.y;
-                if (c.z < mnz) mnz = c.z;
+                if (c.x < mnx) mnx = c.x; if (c.x > mxx) mxx = c.x;
+                if (c.y < mny) mny = c.y; if (c.y > mxy) mxy = c.y;
+                if (c.z < mnz) mnz = c.z; if (c.z > mxz) mxz = c.z;
             }
-            if (IsEmissive(materials, v.materialIndex)) emissiveIdx.Add(i);
+            if (IsEmissive(materials, v.materialIndex))
+            {
+                emissiveIdx.Add(i);
+                emissiveVoxels[c] = v.materialIndex;   // 运行期删除时据此维护光源表
+            }
         }
 
         if (!anyActive)
@@ -483,6 +510,8 @@ public sealed class VoxPathTracer
             Fail("BUILD_SCENE: 无活跃体素（全部为墓碑）");
             return;
         }
+
+        sceneRootMin = new Vector3Int(mnx, mny, mnz);
 
         // ---- 2. 自发光 NEE 光源表（alias method，按功率加权采样）----
         int emissiveCount = emissiveIdx.Count;
@@ -532,6 +561,9 @@ public sealed class VoxPathTracer
             }
         }
 
+        // GPU 光源表容量 = 本次 BUILD 分配的大小（后续只删不增，重建 count 不会超）
+        emissiveCapacity = Mathf.Max(1, emissiveCount);
+
         if (lightFlat != null)
         {
             buildEmissiveLightsPtr = Marshal.AllocHGlobal(lightFlat.Length * sizeof(float));
@@ -543,6 +575,7 @@ public sealed class VoxPathTracer
         // ---- 3. pin 体素/材质数组（插件只读不持有；本方法返回后跨帧释放）----
         VoxelElement[] voxArray = voxels.ToArray();
         MaterialElement[] matArray = materials.ToArray();
+        sceneMaterials = matArray;
         buildVoxelPin = GCHandle.Alloc(voxArray, GCHandleType.Pinned);
         buildMaterialPin = GCHandle.Alloc(matArray, GCHandleType.Pinned);
 
@@ -571,7 +604,8 @@ public sealed class VoxPathTracer
             DLSSInterop.WriteStruct(sceneDescPtr, ref desc);
 
             Debug.Log($"[VoxPathTracer] BUILD_SCENE：体素={voxArray.Length}（含墓碑），材质={matArray.Length}，" +
-                      $"自发光={emissiveCount}，rootMin=({mnx},{mny},{mnz})，scale={desc.voxelScale}，" +
+                      $"自发光={emissiveCount}，rootMin=({mnx},{mny},{mnz})，max=({mxx},{mxy},{mxz})，" +
+                      $"尺寸=({mxx - mnx + 1},{mxy - mny + 1},{mxz - mnz + 1})，scale={desc.voxelScale}，" +
                       $"pin 内存≈{(voxArray.Length * 16L + matArray.Length * 48L) / 1048576.0:F1}MB，" +
                       $"遍历耗时={sw.ElapsedMilliseconds}ms");
 
@@ -648,11 +682,15 @@ public sealed class VoxPathTracer
 
     private void IssueUpdateVoxels(CommandBuffer cb)
     {
-        int count = pendingEdits.Count / 4;
-        if (count <= 0) { pendingEdits.Clear(); return; }
+        int avail = pendingEdits.Count / 4;
+        if (avail <= 0) { pendingEdits.Clear(); return; }
 
-        int[] flat = pendingEdits.ToArray();
-        pendingEdits.Clear();
+        // 单次事件限量：剩下的留到下帧继续发（一次划线删穿可能产生几万条编辑）
+        int count = Mathf.Min(avail, MaxEditsPerUpdate);
+        int flatCount = count * 4;
+        int[] flat = new int[flatCount];
+        pendingEdits.CopyTo(0, flat, 0, flatCount);
+        pendingEdits.RemoveRange(0, flatCount);
 
         IntPtr block = Marshal.AllocHGlobal(flat.Length * sizeof(int));
         Marshal.Copy(flat, 0, block, flat.Length);
@@ -667,6 +705,112 @@ public sealed class VoxPathTracer
         var delta = new VoxRTInterop.VoxelDelta { edits = block, editCount = count };
         DLSSInterop.WriteStruct(voxelDeltaPtrs[slot], ref delta);
         VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventUpdateVoxels, voxelDeltaPtrs[slot]);
+    }
+
+    /// <summary>
+    /// 运行期重建并上传 NEE 自发光光源表（删除了自发光体素）。
+    /// 格式与 IssueBuildScene 一致：lights = float4(xyz=grid coord, w=matIndex)，alias = float2(prob, alias)。
+    /// GPU buffer 容量按 BUILD_SCENE 时分配（删除只减不增）；数据块延迟 EditRetireFrames 帧释放。
+    /// </summary>
+    private void IssueUpdateEmissive(CommandBuffer cb)
+    {
+        emissiveDirty = false;
+        if (sceneMaterials == null) return;
+
+        int count = 0;
+        float power = 0f;
+        float[] lightFlat = null;
+        float[] aliasFlat = null;
+
+        if (emissiveVoxels.Count > 0)
+            BuildRuntimeEmissiveTable(out lightFlat, out aliasFlat, out count, out power);
+
+        if (count > emissiveCapacity)
+        {
+            // 只删不增，理论上不可能超出 BUILD 容量；真出现说明状态异常，跳过本次更新保持旧表
+            Debug.LogWarning($"[VoxPathTracer] UPDATE_EMISSIVE：重建光源数 {count} 超出容量 {emissiveCapacity} → 跳过");
+            return;
+        }
+
+        IntPtr lightsPtr = IntPtr.Zero;
+        IntPtr aliasPtr = IntPtr.Zero;
+        if (count > 0)
+        {
+            lightsPtr = Marshal.AllocHGlobal(lightFlat.Length * sizeof(float));
+            Marshal.Copy(lightFlat, 0, lightsPtr, lightFlat.Length);
+            aliasPtr = Marshal.AllocHGlobal(aliasFlat.Length * sizeof(float));
+            Marshal.Copy(aliasFlat, 0, aliasPtr, aliasFlat.Length);
+            retiredEditBlocks.Add(new KeyValuePair<int, IntPtr>(frameCounter, lightsPtr));
+            retiredEditBlocks.Add(new KeyValuePair<int, IntPtr>(frameCounter, aliasPtr));
+        }
+
+        IntPtr descPtr = Marshal.AllocHGlobal(Marshal.SizeOf<VoxRTInterop.EmissiveUpdate>());
+        var desc = new VoxRTInterop.EmissiveUpdate
+        {
+            lights = lightsPtr,
+            alias = aliasPtr,
+            count = count,
+            totalPower = power,
+        };
+        DLSSInterop.WriteStruct(descPtr, ref desc);
+        retiredEditBlocks.Add(new KeyValuePair<int, IntPtr>(frameCounter, descPtr));
+
+        VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventUpdateEmissive, descPtr);
+        Debug.Log($"[VoxPathTracer] UPDATE_EMISSIVE：剩余自发光体素={count}，总功率={power:0.##}");
+    }
+
+    /// <summary>按当前剩余的 emissiveVoxels 重建 alias 光源表（功率加权；规则与 IssueBuildScene 一致）。</summary>
+    private void BuildRuntimeEmissiveTable(out float[] lightFlat, out float[] aliasFlat,
+                                          out int emissiveCount, out float emissivePower)
+    {
+        lightFlat = null;
+        aliasFlat = null;
+        emissiveCount = 0;
+        emissivePower = 0f;
+
+        int n = emissiveVoxels.Count;
+        if (n <= 0) return;
+
+        var positions = new Vector3Int[n];
+        var mats = new int[n];
+        var probs = new float[n];
+        double powerSum = 0.0;
+
+        int k = 0;
+        foreach (var kv in emissiveVoxels)
+        {
+            int matIdx = kv.Value;
+            if (matIdx < 0 || matIdx >= sceneMaterials.Length) continue;
+            var m = sceneMaterials[matIdx];
+            double lum = 0.2126 * m.color.r + 0.7152 * m.color.g + 0.0722 * m.color.b;
+            double p = Math.Pow(2.0, m.flux) * lum;
+            positions[k] = kv.Key;
+            mats[k] = matIdx;
+            probs[k] = (float)p;
+            powerSum += p;
+            k++;
+        }
+        if (k == 0 || powerSum <= 0.0) return;   // 全部零功率 → 视为无光源（避免除零）
+
+        n = k;
+        var aliases = new int[n];
+        for (int i = 0; i < n; i++) probs[i] = (float)(probs[i] / powerSum);
+        BuildAliasTable(probs, aliases);
+
+        emissiveCount = n;
+        emissivePower = (float)powerSum;
+        lightFlat = new float[n * 4];
+        aliasFlat = new float[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            Vector3Int c = positions[i];
+            lightFlat[i * 4 + 0] = c.x - sceneRootMin.x;   // 与 shader 的 grid 空间一致
+            lightFlat[i * 4 + 1] = c.y - sceneRootMin.y;
+            lightFlat[i * 4 + 2] = c.z - sceneRootMin.z;
+            lightFlat[i * 4 + 3] = mats[i];                // shader 用 (int)(w+0.5) 取索引
+            aliasFlat[i * 2 + 0] = probs[i];
+            aliasFlat[i * 2 + 1] = aliases[i];
+        }
     }
 
     private void RetireEditBlocks()

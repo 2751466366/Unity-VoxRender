@@ -15,10 +15,12 @@ using UnityEngine;
 ///     直接按最终布局写入 VoxelElement 列表；
 ///   - 场景图父链查询改为字典索引 + 记忆化递归（O(N)），不再对每个模型线性扫描 nGRP×nTRN。
 ///
-/// 语义与旧实现保持一致：
+/// 语义：
 ///   - Vox→Unity 坐标交换：Unity(x,y,z) = Vox(x,z,y)；
-///   - 模型中心 = Helper.ExtractModels 的 tight bounds 中心（含 Matrix3.RotateIndex 的 +0.5-floor 语义）；
-///   - 体素世界坐标 = parentOffset + chunkOffset + RoundToInt(globalRot * (voxel - center))；
+///   - 场景图 `_t` 约定自动判别（见 `ReadSceneGraph`）：
+///     * MagicaVoxel 官方（默认）：pivot = floor(size/2)，world = t + R·(v - pivot)；
+///     * 旧自研导出器（带 PACK 或全部 nTRN 带 _name，如 City-1 分块部件）：_t 为占地最小角，
+///       无旋转 world = t + v，有旋转绕自身中心旋转后把旋转体最小角对回 t。
 ///   - 材质索引 = matBase + raw palette index（IMAP 双向映射的净效果即原始索引，故省略）；
 ///   - 材质表 = 256 项 palette 默认 Diffuse + MATL chunk 覆盖。
 ///
@@ -48,6 +50,7 @@ public static class VoxFastReader
     private const int TagnGRP = ('n') | ('G' << 8) | ('R' << 16) | ('P' << 24);
     private const int TagnSHP = ('n') | ('S' << 8) | ('H' << 16) | ('P' << 24);
     private const int TagIMAP = ('I') | ('M' << 8) | ('A' << 16) | ('P' << 24);
+    private const int TagPACK = ('P') | ('A' << 8) | ('C' << 16) | ('K' << 24);
 
     private struct ChunkRef
     {
@@ -97,8 +100,10 @@ public static class VoxFastReader
         var matls  = new List<ChunkRef>();
         bool hasRgba = false;
         byte[] rgba = null;
+        bool hasPack = false;
 
-        if (!ScanChildren(data, sizes, xyzis, trns, grps, shps, matls, ref hasRgba, ref rgba))
+        if (!ScanChildren(data, sizes, xyzis, trns, grps, shps, matls,
+                          ref hasRgba, ref rgba, ref hasPack))
         {
             Debug.LogWarning($"[VoxFastReader] chunk 结构异常，回退 VoxReader: {absPath}");
             return null;
@@ -131,7 +136,7 @@ public static class VoxFastReader
             {
                 EmitModel(data, sizes[id], xyzis[id], id,
                           new VoxReader.Vector3(0, 0, 0), VoxReader.Matrix3.Identity,
-                          matBase, parentOffset, outVoxels, ref skipped);
+                          matBase, parentOffset, pivotCenter: true, outVoxels, ref skipped);
             }
             modelCount = modelTotal;
         }
@@ -139,7 +144,7 @@ public static class VoxFastReader
         {
             modelCount = ReadSceneGraph(data, trns, grps, shps,
                                         sizes, xyzis, matBase, parentOffset,
-                                        outVoxels, ref skipped);
+                                        outVoxels, ref skipped, hasPack, absPath);
         }
 
         sw.Stop();
@@ -168,7 +173,7 @@ public static class VoxFastReader
                                      List<ChunkRef> sizes, List<ChunkRef> xyzis,
                                      List<ChunkRef> trns, List<ChunkRef> grps,
                                      List<ChunkRef> shps, List<ChunkRef> matls,
-                                     ref bool hasRgba, ref byte[] rgba)
+                                     ref bool hasRgba, ref byte[] rgba, ref bool hasPack)
     {
         int p = 8, end = data.Length;
         while (p + 12 <= end)
@@ -187,7 +192,8 @@ public static class VoxFastReader
                 case TagMAIN:
                     // MAIN 的 children 在 content 之后，单独扫描（避免递归层数限制）
                     if (!ScanChildrenRange(data, contentOffset + contentLength, childrenLength,
-                                           sizes, xyzis, trns, grps, shps, matls, ref hasRgba, ref rgba))
+                                           sizes, xyzis, trns, grps, shps, matls,
+                                           ref hasRgba, ref rgba, ref hasPack))
                         return false;
                     break;
                 case TagSIZE: sizes.Add(cr); break;
@@ -218,7 +224,7 @@ public static class VoxFastReader
                                           List<ChunkRef> sizes, List<ChunkRef> xyzis,
                                           List<ChunkRef> trns, List<ChunkRef> grps,
                                           List<ChunkRef> shps, List<ChunkRef> matls,
-                                          ref bool hasRgba, ref byte[] rgba)
+                                          ref bool hasRgba, ref byte[] rgba, ref bool hasPack)
     {
         int p = start, end = start + length;
         while (p + 12 <= end)
@@ -234,6 +240,7 @@ public static class VoxFastReader
             switch (tag)
             {
                 case TagMAIN: break;
+                case TagPACK: hasPack = true; break;
                 case TagSIZE: sizes.Add(cr); break;
                 case TagXYZI: xyzis.Add(cr); break;
                 case TagnTRN: trns.Add(cr);  break;
@@ -368,19 +375,33 @@ public static class VoxFastReader
                                       List<ChunkRef> trns, List<ChunkRef> grps, List<ChunkRef> shps,
                                       List<ChunkRef> sizes, List<ChunkRef> xyzis,
                                       int matBase, Vector3Int parentOffset,
-                                      List<VoxelElement> outVoxels, ref int skipped)
+                                      List<VoxelElement> outVoxels, ref int skipped,
+                                      bool hasPack, string absPath)
     {
         // ---- 1. 解析 nTRN（文件顺序保留，与原实现 Dictionary 插入顺序一致）----
         var trnByNode = new Dictionary<int, TrnInfo>(trns.Count);
         var trnOrder  = new List<int>(trns.Count);
+        int namedTrn = 0, totalTrn = 0;
         for (int i = 0; i < trns.Count; i++)
         {
             TrnInfo info;
-            if (!ParseTrn(data, trns[i], out info)) continue;
+            bool hasName;
+            if (!ParseTrn(data, trns[i], out info, out hasName)) continue;
+            totalTrn++;
+            if (hasName) namedTrn++;
             if (trnByNode.ContainsKey(info.nodeId)) continue;
             trnByNode.Add(info.nodeId, info);
             trnOrder.Add(info.nodeId);
         }
+
+        // ---- 1.5 判别 `_t` 约定 ----
+        // 旧自研导出器（City-1 分块部件）：带 PACK chunk，且每个 nTRN 都有 _name（"SCENE"/"<part>_x_y_z"），
+        //   `_t` 是块的最小角（无旋转直接加局部索引）。
+        // MagicaVoxel 官方 save（castle-all 等）：无 PACK，transform 大多不命名，`_t` 是 pivot=floor(size/2)。
+        bool minCorner = hasPack || (totalTrn > 0 && namedTrn == totalTrn);
+        bool pivotCenter = !minCorner;
+        Debug.Log($"[VoxFastReader] '{absPath}' 场景图 _t 约定 = {(minCorner ? "min-corner（旧导出器）" : "pivot=floor(size/2)（MagicaVoxel）")}" +
+                  $"（hasPack={hasPack}, namedTrn={namedTrn}/{totalTrn}）");
 
         // ---- 2. 解析 nGRP（groupNodeId -> groupInfo）----
         var groupByNode = new Dictionary<int, GroupInfo>(grps.Count);
@@ -463,7 +484,7 @@ public static class VoxFastReader
                 int id = models[k];
                 if (id < 0 || id >= xyzis.Count || id >= sizes.Count) continue;
                 EmitModel(data, sizes[id], xyzis[id], id, globalPos, globalRot,
-                          matBase, parentOffset, outVoxels, ref skipped);
+                          matBase, parentOffset, pivotCenter, outVoxels, ref skipped);
                 emitted++;
             }
         }
@@ -476,15 +497,28 @@ public static class VoxFastReader
         public int[] children;
     }
 
-    private static bool ParseTrn(byte[] d, ChunkRef cr, out TrnInfo info)
+    private static bool ParseTrn(byte[] d, ChunkRef cr, out TrnInfo info, out bool hasName)
     {
         info = default(TrnInfo);
+        hasName = false;
         int p = cr.contentOffset;
         int end = cr.contentOffset + cr.contentLength;
         if (p + 4 > end) return false;
 
         info.nodeId = BitConverter.ToInt32(d, p); p += 4;
-        if (!SkipDict(d, ref p, end)) return false;
+
+        // 解析 node attributes DICT（需识别是否有 _name，用于判别 _t 约定）
+        if (p + 4 > end) return false;
+        int attrPairs = BitConverter.ToInt32(d, p); p += 4;
+        if (attrPairs < 0 || attrPairs > 65535) return false;
+        for (int i = 0; i < attrPairs; i++)
+        {
+            string akey = ReadString(d, ref p, end);
+            if (akey == null) return false;
+            if (akey == "_name") hasName = true;
+            string aval = ReadString(d, ref p, end);
+            if (aval == null) return false;
+        }
         if (p + 16 > end) return false;
 
         info.childId = BitConverter.ToInt32(d, p); p += 4;
@@ -678,7 +712,7 @@ public static class VoxFastReader
 
     private static void EmitModel(byte[] data, ChunkRef sizeChunk, ChunkRef xyziChunk, int modelId,
                                   VoxReader.Vector3 globalPos, VoxReader.Matrix3 globalRot,
-                                  int matBase, Vector3Int parentOffset,
+                                  int matBase, Vector3Int parentOffset, bool pivotCenter,
                                   List<VoxelElement> outVoxels, ref int skipped)
     {
         // SIZE
@@ -688,23 +722,48 @@ public static class VoxFastReader
         int sy = Mathf.Max(1, BitConverter.ToInt32(data, sp + 4));
         int sz = Mathf.Max(1, BitConverter.ToInt32(data, sp + 8));
 
-        // 模型中心：复刻 Helper.ExtractModels 的 tight bounds 中心
-        var localSize = new VoxReader.Vector3(sx, sy, sz);
-        var v0 = new VoxReader.Vector3(0, 0, 0);
-        var v1 = localSize - new VoxReader.Vector3(1, 1, 1);
-        VoxReader.Vector3 mn = ApplyTransform(v0, globalPos, globalRot, localSize);
-        VoxReader.Vector3 mx = ApplyTransform(v1, globalPos, globalRot, localSize);
-        var gmin = new VoxReader.Vector3(Math.Min(mx.X, mn.X), Math.Min(mx.Y, mn.Y), Math.Min(mx.Z, mn.Z));
-        var gmax = new VoxReader.Vector3(Math.Max(mx.X, mn.X), Math.Max(mx.Y, mn.Y), Math.Max(mx.Z, mn.Z));
-        VoxReader.Vector3 center = gmin + (gmax - gmin + new VoxReader.Vector3(1, 1, 1)) / 2;
-
+        // nTRN `_t`（globalPos）的语义由 pivotCenter 决定：
+        //   - pivotCenter=true（MagicaVoxel 官方）：t = 模型 pivot=floor(size/2) 的世界坐标，
+        //     world_vox = t + R·(v - floor(size/2))；
+        //   - pivotCenter=false（旧自研导出器）：t = 模型占地最小角，
+        //     无旋转 world_vox = t + v；有旋转绕自身中心旋转后将旋转体最小角对回 t。
         var chunkOffset = new Vector3Int(
-            Mathf.RoundToInt(center.X),
-            Mathf.RoundToInt(center.Z),   // Vox→Unity: Y↔Z
-            Mathf.RoundToInt(center.Y));
+            Mathf.RoundToInt(globalPos.X),
+            Mathf.RoundToInt(globalPos.Z),   // Vox→Unity: Y↔Z
+            Mathf.RoundToInt(globalPos.Y));
 
-        Quaternion rot = Matrix3ToQuaternion(globalRot);
+        // 模型 pivot（Vox 空间整数格）：floor(size/2)
+        int pivX = sx / 2, pivY = sy / 2, pivZ = sz / 2;
+
+        // 90° 旋转的精确整数映射（Vox 空间）：
+        //   pivot 约定：out[r] = sign * (v[src] - pivot[src])
+        //   最小角约定：out[r] = sign>0 ? v[src] : (size[src]-1 - v[src])
         bool identity = IsIdentity(globalRot);
+        int[] outSrc = null;
+        int[] outSign = null;
+        int[] outFlipBase = null;   // 仅最小角约定使用：<0 = 不翻转；>=0 = size[src] - 1
+        if (!identity)
+        {
+            outSrc = new int[3];
+            outSign = new int[3];
+            if (!pivotCenter) outFlipBase = new int[3];
+            for (int r = 0; r < 3; r++)
+            {
+                int c = 0, sign = 0;
+                for (int k = 0; k < 3; k++)
+                {
+                    int m = globalRot[r, k];
+                    if (m != 0) { c = k; sign = m; break; }
+                }
+                outSrc[r] = c;
+                outSign[r] = sign;
+                if (!pivotCenter)
+                {
+                    int dim = c == 0 ? sx : (c == 1 ? sy : sz);
+                    outFlipBase[r] = (sign > 0) ? -1 : (dim - 1);
+                }
+            }
+        }
 
         // XYZI
         int cp = xyziChunk.contentOffset;
@@ -732,23 +791,47 @@ public static class VoxFastReader
             int wx, wy, wz;
             if (identity)
             {
-                // _t 是模型的**最小角**（不是中心）：局部索引直接加上去即可。
-                // 若按中心处理（再减 size/2），每个块会被按自己的尺寸推偏，
-                // 薄板（马路 size.z=4）只偏 2 格、楼体（size.z=236/256）偏 118~128 格，
-                // 结果就是楼体插到马路下方、上层楼体掉下去留下竖直空洞。
-                wx = px + ix;
-                wy = py + iz;
-                wz = pz + iy;
+                if (pivotCenter)
+                {
+                    // 相对 pivot 的体素坐标（Vox→Unity: Y↔Z）
+                    wx = px + ix - pivX;
+                    wy = py + iz - pivZ;
+                    wz = pz + iy - pivY;
+                }
+                else
+                {
+                    // 最小角锚定：_t 即最小角，局部索引直接加（Vox→Unity: Y↔Z）
+                    wx = px + ix;
+                    wy = py + iz;
+                    wz = pz + iy;
+                }
+            }
+            else if (pivotCenter)
+            {
+                // Vox 空间相对 pivot 坐标 (v0,v1,v2) = (ix-pivX, iy-pivY, iz-pivZ)
+                int v0 = ix - pivX, v1 = iy - pivY, v2 = iz - pivZ;
+                int r0 = outSign[0] * (outSrc[0] == 0 ? v0 : (outSrc[0] == 1 ? v1 : v2));
+                int r1 = outSign[1] * (outSrc[1] == 0 ? v0 : (outSrc[1] == 1 ? v1 : v2));
+                int r2 = outSign[2] * (outSrc[2] == 0 ? v0 : (outSrc[2] == 1 ? v1 : v2));
+                // Vox→Unity: Y↔Z
+                wx = px + r0;
+                wy = py + r2;
+                wz = pz + r1;
             }
             else
             {
-                // 旋转仍绕模型自身中心，但最小角落在 chunkOffset 上：
-                // world = t + 半个尺寸 + R * (local - 半个尺寸)
-                var localOffset = new Vector3(ix - sx * 0.5f, iz - sz * 0.5f, iy - sy * 0.5f);
-                Vector3 worldOffset = rot * localOffset + new Vector3(sx * 0.5f, sz * 0.5f, sy * 0.5f);
-                wx = px + RoundToInt(worldOffset.x);
-                wy = py + RoundToInt(worldOffset.y);
-                wz = pz + RoundToInt(worldOffset.z);
+                // 最小角约定 + 旋转：绕自身中心旋转后把旋转体最小角对回 t
+                int v0 = ix, v1 = iy, v2 = iz;
+                int r0 = outSrc[0] == 0 ? v0 : (outSrc[0] == 1 ? v1 : v2);
+                int r1 = outSrc[1] == 0 ? v0 : (outSrc[1] == 1 ? v1 : v2);
+                int r2 = outSrc[2] == 0 ? v0 : (outSrc[2] == 1 ? v1 : v2);
+                if (outFlipBase[0] >= 0) r0 = outFlipBase[0] - r0;
+                if (outFlipBase[1] >= 0) r1 = outFlipBase[1] - r1;
+                if (outFlipBase[2] >= 0) r2 = outFlipBase[2] - r2;
+                // Vox→Unity: Y↔Z
+                wx = px + r0;
+                wy = py + r2;
+                wz = pz + r1;
             }
 
             int raw = ci - 1;
@@ -763,45 +846,11 @@ public static class VoxFastReader
         }
     }
 
-    private static VoxReader.Vector3 ApplyTransform(VoxReader.Vector3 voxelPos,
-                                                    VoxReader.Vector3 globalPivot,
-                                                    VoxReader.Matrix3 globalRot,
-                                                    VoxReader.Vector3 size)
-    {
-        return globalPivot + globalRot.RotateIndex(voxelPos - size / 2);
-    }
-
     private static bool IsIdentity(VoxReader.Matrix3 m)
     {
         return m[0, 0] == 1 && m[0, 1] == 0 && m[0, 2] == 0
             && m[1, 0] == 0 && m[1, 1] == 1 && m[1, 2] == 0
             && m[2, 0] == 0 && m[2, 1] == 0 && m[2, 2] == 1;
-    }
-
-    /// <summary>复刻 VoxDataProvider.Matrix3ToQuaternion：Vox→Unity 的 Y/Z 轴交换。</summary>
-    private static Quaternion Matrix3ToQuaternion(VoxReader.Matrix3 m)
-    {
-        float m00 = m[0, 0], m01 = m[0, 1], m02 = m[0, 2];
-        float m10 = m[1, 0], m11 = m[1, 1], m12 = m[1, 2];
-        float m20 = m[2, 0], m21 = m[2, 1], m22 = m[2, 2];
-
-        // Vox→Unity: X→X, Y→Z, Z→Y；R_unity = SwapYZ * R_vox * SwapYZ
-        float u00 = m00, u01 = m02, u02 = m01;
-        float u10 = m20, u11 = m22, u12 = m21;
-        float u20 = m10, u21 = m12, u22 = m11;
-
-        var mat = new Matrix4x4();
-        mat[0, 0] = u00; mat[0, 1] = u01; mat[0, 2] = u02;
-        mat[1, 0] = u10; mat[1, 1] = u11; mat[1, 2] = u12;
-        mat[2, 0] = u20; mat[2, 1] = u21; mat[2, 2] = u22;
-        mat[3, 3] = 1f;
-        return mat.rotation;
-    }
-
-    /// <summary>四舍五入（round half up），与原 VoxDataProvider.RoundToInt 一致。</summary>
-    private static int RoundToInt(float v)
-    {
-        return Mathf.FloorToInt(v + 0.5f);
     }
 
     /// <summary>容量预分配（上限估计；越界体素不写入，故实际用量 ≤ 估计）。</summary>

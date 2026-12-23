@@ -74,6 +74,7 @@ static const int RT_EVENT_UPDATE_VOXELS = 0x56540003; // data: RTVoxelDelta
 static const int RT_EVENT_RENDER        = 0x56540004; // data: RTRenderDesc
 static const int RT_EVENT_RELEASE_SCENE = 0x56540005; // data: null
 static const int RT_EVENT_SHUTDOWN      = 0x56540006; // data: null
+static const int RT_EVENT_UPDATE_EMISSIVE = 0x56540007; // data: RTEmissiveUpdate
 
 // ============================================================================
 //  插件状态(RT_GetState 返回值)
@@ -129,6 +130,18 @@ struct RTVoxelDelta
 {
     const void* edits;      // int4[]
     int         editCount;
+};
+
+// RT_EVENT_UPDATE_EMISSIVE
+//   运行期更新 NEE 自发光光源表（删除发光体素后重建，AS 完全不动）。
+//   lights / alias 指向 Unity 侧非托管块，插件只读不持有（渲染线程异步消费）。
+//   count 不得超过 BUILD_SCENE 时的初始 emissiveCount 容量（删除只减不增）。
+struct RTEmissiveUpdate
+{
+    const void* lights;      // float4[]: xyz=grid coord, w=matIndex
+    const void* alias;       // float2[]: x=prob, y=alias
+    int32_t     count;       // 新光源数（0 = 无自发光，shader 直接不采样 NEE）
+    float       totalPower;  // sum(pow(2,flux) * lum(color))
 };
 
 // RT_EVENT_RENDER

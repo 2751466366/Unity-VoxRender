@@ -278,6 +278,36 @@ static void HandleUpdateVoxels(const RTVoxelDelta* delta)
         VkSetMessage("UPDATE_VOXELS：等 GPU 完成失败（%s）", VoxVkCmd_LastFail());
 }
 
+static void HandleUpdateEmissive(const RTEmissiveUpdate* upd)
+{
+    if (s_Global.state.load(std::memory_order_acquire) != RT_STATE_READY)
+        return;   // 场景没好，光源表更新直接丢弃
+    if (!upd) return;
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (!AcquireCommandBuffer(&cmd, "UPDATE_EMISSIVE")) return;
+
+    // AS 完全不动：只改 emissive / alias 两个 buffer 的前 count 项与计数/功率
+    if (!VoxVkScene_UpdateEmissive(upd, cmd))
+    {
+        VoxVkCmd_AbortOwn();
+        return;
+    }
+    if (!VoxVkCmd_EndAndSubmitOwn())
+    {
+        VkSetMessage("UPDATE_EMISSIVE：提交失败（%s）", VoxVkCmd_LastFail());
+        return;
+    }
+    if (!VoxVkCmd_WaitOwn())
+    {
+        VkSetMessage("UPDATE_EMISSIVE：等 GPU 完成失败（%s）", VoxVkCmd_LastFail());
+        return;
+    }
+
+    s_Global.emissiveCount = upd->count;
+    s_Global.emissivePower = (upd->count > 0) ? (double)upd->totalPower : 0.0;
+}
+
 static void HandleRender(const RTRenderDesc* desc)
 {
     if (s_Global.state.load(std::memory_order_acquire) != RT_STATE_READY) return;
@@ -390,6 +420,7 @@ static void UNITY_INTERFACE_API RT_RenderEvent(int eventId, void* data)
     case RT_EVENT_INIT:          HandleInit(reinterpret_cast<const RTInitData*>(data));          break;
     case RT_EVENT_BUILD_SCENE:   HandleBuildScene(reinterpret_cast<const RTSceneDesc*>(data));   break;
     case RT_EVENT_UPDATE_VOXELS: HandleUpdateVoxels(reinterpret_cast<const RTVoxelDelta*>(data)); break;
+    case RT_EVENT_UPDATE_EMISSIVE: HandleUpdateEmissive(reinterpret_cast<const RTEmissiveUpdate*>(data)); break;
     case RT_EVENT_RENDER:        HandleRender(reinterpret_cast<const RTRenderDesc*>(data));      break;
     case RT_EVENT_RELEASE_SCENE: HandleReleaseScene();                                           break;
     case RT_EVENT_SHUTDOWN:      HandleShutdown();                                               break;
@@ -444,6 +475,7 @@ static void ConfigureAllEvents()
 
     s_Global.vk->ConfigureEvent(RT_EVENT_BUILD_SCENE,   &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_VOXELS, &cfg);
+    s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_EMISSIVE, &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_RENDER,        &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_RELEASE_SCENE, &cfg);
 

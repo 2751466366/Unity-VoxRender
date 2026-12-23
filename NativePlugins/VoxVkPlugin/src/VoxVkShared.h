@@ -102,6 +102,13 @@ struct VkStagingSlice
 };
 VkStagingSlice VoxVkStaging_Alloc(VkDeviceSize size, VkDeviceSize align = 16);
 
+// 上传批次：一次事件里会连续录多条 vkCmdCopyBuffer（都引用 staging），
+// 整批命令提交并在 GPU 上执行完之前，staging 区域不能被销毁或复写。
+// BeginBatch 先按整批总字节数一次性保证容量并重置游标；批内分配超出预留容量时
+// 直接失败（不再静默回绕/销毁正在被引用的区域）。
+void VoxVkStaging_BeginBatch(VkDeviceSize totalBytes);
+void VoxVkStaging_EndBatch();
+
 // 把一个 buffer 的内容整段上传（内部走 staging + vkCmdCopyBuffer）
 bool VoxVkBuf_Upload(VkCommandBuffer cmd, VkBufferObj& dst, const void* data, VkDeviceSize size);
 
@@ -198,6 +205,7 @@ struct VoxVkSceneGpu
     uint32_t brickCount = 0;
     int      emissiveCount = 0;
     double   emissivePower = 0.0;
+    uint32_t emissiveCapacity = 0;   // BUILD_SCENE 分配的 GPU 光源表容量（默认至少 1 项）
     float    voxelScale = 1.0f;
     int32_t  rootMin[3] = { 0, 0, 0 };
     bool     ready = false;
@@ -213,6 +221,7 @@ bool VoxVkScene_Ready();
 bool VoxVkScene_Build(const RTSceneDesc* desc, VkCommandBuffer cmd);
 void VoxVkScene_Release();
 bool VoxVkScene_UpdateVoxels(const RTVoxelDelta* delta, VkCommandBuffer cmd);
+bool VoxVkScene_UpdateEmissive(const RTEmissiveUpdate* upd, VkCommandBuffer cmd);
 
 // ============================================================================
 //  Pipeline：RTPSO + SBT

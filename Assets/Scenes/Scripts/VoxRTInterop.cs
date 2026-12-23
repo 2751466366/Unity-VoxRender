@@ -43,6 +43,8 @@ public static class VoxRTInterop
     public const int EventRender       = unchecked((int)0x56540004);
     public const int EventReleaseScene = unchecked((int)0x56540005);
     public const int EventShutdown     = unchecked((int)0x56540006);
+    /// <summary>运行期更新 NEE 自发光光源表（删除发光体素后重建，不改 AS）</summary>
+    public const int EventUpdateEmissive = unchecked((int)0x56540007);
 
     // ---- 插件状态(RT_GetState 返回值)----
     public const int StateNotInitialized = 0;
@@ -91,6 +93,21 @@ public static class VoxRTInterop
     {
         public IntPtr edits;
         public int    editCount;
+    }
+
+    /// <summary>
+    /// RT_EVENT_UPDATE_EMISSIVE：运行期更新 NEE 自发光光源表（删除发光体素后重建）。
+    /// lights = float4[] (xyz=grid coord, w=matIndex)；alias = float2[] (x=prob, y=alias)。
+    /// count 不得超过 BUILD_SCENE 时的初始 emissiveCount 容量（删除只减不增）。
+    /// 数据块由 C# 侧晚数帧释放（渲染线程异步消费）。
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct EmissiveUpdate
+    {
+        public IntPtr lights;
+        public IntPtr alias;
+        public int    count;
+        public float  totalPower;
     }
 
     /// <summary>RT_EVENT_RENDER：矩阵指针必须指向持久 16-float 块（列主序）。</summary>

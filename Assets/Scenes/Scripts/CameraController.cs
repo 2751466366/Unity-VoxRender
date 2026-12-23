@@ -75,6 +75,10 @@ public class CameraController : MonoBehaviour
     [Tooltip("相机移动超过该世界距离后重建周围体素碰撞体（需明显小于半径，避免走到碰撞体覆盖边缘）")]
     public float voxelColliderRefreshDistance = 24f;
 
+    [Header("自动落点（体素顶面）")]
+    [Tooltip("VoxelWorld 首次就绪/重建后，自动把相机落到一处带净空的体素顶面上（每个 VoxelWorld 只执行一次）")]
+    public bool autoSpawnOnVoxelTop = true;
+
     [Header("转向设置")]
     [Tooltip("鼠标灵敏度")]
     public float mouseSensitivity = 2f;
@@ -104,9 +108,12 @@ public class CameraController : MonoBehaviour
     private int _voxelColliderBoxCount;
     private float _lastLiftLogTime = -10f;
     private float _nextRecoverTime;
+    private VoxelWorld _autoSpawnWorld;   // 已做过自动落点的 VoxelWorld（场景重建后重新执行）
     private bool _isQuitting;
     private readonly List<BoxData> _boxScratch = new List<BoxData>(8);
     private readonly byte[] _brickGridScratch = new byte[VoxelWorld.BrickCells];
+    private readonly Dictionary<ulong, GameObject> _brickColliderObjects = new Dictionary<ulong, GameObject>(); // 砖 key → 碰撞体 GO（局部刷新用）
+    private readonly HashSet<ulong> _dirtyBrickScratch = new HashSet<ulong>();
 
     private void Awake()
     {
@@ -225,6 +232,9 @@ public class CameraController : MonoBehaviour
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
         }
+
+        // VoxelWorld 首次就绪/重建后：自动落到体素顶面
+        TryAutoSpawnOnVoxel(VoxelWorld.Active);
 
         // VoxelWorld 就绪/重建后（或开关变化）同步临时碰撞环境与周围体素碰撞体
         RefreshTestEnvironment(force: false);
@@ -389,6 +399,161 @@ public class CameraController : MonoBehaviour
     }
 
     // ============================================================
+    //  自动落点：在体素顶面找一处可站立的位置
+    // ============================================================
+
+    private struct SpawnBrickColumn
+    {
+        public int bx, bz;
+        public float distSq;
+    }
+
+    /// <summary>
+    /// 首次拿到 VoxelWorld（或场景重建后）把相机落到体素顶面上。
+    /// 每个 VoxelWorld 实例只执行一次，之后交给玩家自由移动。
+    /// </summary>
+    private void TryAutoSpawnOnVoxel(VoxelWorld world)
+    {
+        if (!autoSpawnOnVoxelTop) return;
+        if (world == null || ReferenceEquals(world, _autoSpawnWorld)) return;
+        _autoSpawnWorld = world;
+
+        if (!TryFindVoxelTopSpawn(world, out Vector3 feetWorld, out Vector3Int sceneCell))
+        {
+            Debug.LogWarning("[CameraController] 自动落点：未找到带净空的体素顶面，保留当前位置");
+            return;
+        }
+
+        if (_rb != null)
+        {
+            _rb.velocity = Vector3.zero;
+            _rb.position = feetWorld;
+        }
+        if (_body != null) _body.transform.position = feetWorld;
+        transform.position = feetWorld + Vector3.up * Mathf.Max(0f, eyeHeight);
+
+        // 立即在落点周围生成体素碰撞体，避免落点处首帧无碰撞
+        if (enableVoxelColliders) RefreshVoxelColliders(force: true);
+
+        Debug.Log($"[CameraController] 自动落点：体素顶面格=({sceneCell.x},{sceneCell.y},{sceneCell.z})，" +
+                  $"脚底=({feetWorld.x:0.##},{feetWorld.y:0.##},{feetWorld.z:0.##})，" +
+                  $"眼高={transform.position.y:0.##}");
+    }
+
+    /// <summary>
+    /// 以活跃体素包围盒的水平中心为起点，按砖列由近到远搜索一列「顶面可站立」的体素：
+    ///   1) 取该列最高占据体素的顶面（gyTop + 1）；
+    ///   2) 顶面水平 4 邻列在 2 格内有体素（排除 1 格细柱子）；
+    ///   3) 胶囊碰撞体在该点无重叠（净空足够，不站进墙体/屋檐里）。
+    /// 输出脚底世界坐标与对应体素格坐标（scene-space）。
+    /// </summary>
+    private bool TryFindVoxelTopSpawn(VoxelWorld world, out Vector3 feetWorld, out Vector3Int sceneCell)
+    {
+        feetWorld = default;
+        sceneCell = default;
+        if (world == null || world.BrickCount == 0) return false;
+
+        float scale = Mathf.Max(1e-4f, world.VoxelScale);
+        Vector3Int gMin = world.ActiveMin - world.RootMin;   // grid 空间整数包围盒（含）
+        Vector3Int gMax = world.ActiveMax - world.RootMin;
+        if (gMax.x < gMin.x || gMax.y < gMin.y || gMax.z < gMin.z) return false;
+
+        // 以包围盒水平中心为基准，收集去重后的砖 XZ 列并按距离排序（砖只存在于有几何的地方）
+        float centerX = (gMin.x + gMax.x + 1) * 0.5f;
+        float centerZ = (gMin.z + gMax.z + 1) * 0.5f;
+        var columns = new List<SpawnBrickColumn>(256);
+        var seen = new HashSet<ulong>();
+        foreach (var kv in world.EnumerateBricks())
+        {
+            ulong key = kv.Key;
+            int bx = VoxelWorld.KeyAxisX(key);
+            int bz = VoxelWorld.KeyAxisZ(key);
+            ulong colKey = ((ulong)(uint)bx) | ((ulong)(uint)bz << 32);
+            if (!seen.Add(colKey)) continue;
+
+            float ccx = bx * VoxelWorld.BrickSize + VoxelWorld.BrickSize * 0.5f;
+            float ccz = bz * VoxelWorld.BrickSize + VoxelWorld.BrickSize * 0.5f;
+            float dx = ccx - centerX, dz = ccz - centerZ;
+            columns.Add(new SpawnBrickColumn { bx = bx, bz = bz, distSq = dx * dx + dz * dz });
+        }
+        if (columns.Count == 0) return false;
+        columns.Sort((a, b) => a.distSq.CompareTo(b.distSq));
+
+        for (int ci = 0; ci < columns.Count; ci++)
+        {
+            int x0 = columns[ci].bx * VoxelWorld.BrickSize;
+            int z0 = columns[ci].bz * VoxelWorld.BrickSize;
+            for (int lz = 0; lz < VoxelWorld.BrickSize; lz++)
+            {
+                for (int lx = 0; lx < VoxelWorld.BrickSize; lx++)
+                {
+                    int gx = x0 + lx, gz = z0 + lz;
+                    if (gx < gMin.x || gx > gMax.x || gz < gMin.z || gz > gMax.z) continue;
+                    if (!TryMakeSpawnAtColumn(world, gx, gz, gMin, gMax, scale, out feetWorld, out int gyTop))
+                        continue;
+
+                    sceneCell = new Vector3Int(gx + world.RootMin.x,
+                                               gyTop + world.RootMin.y,
+                                               gz + world.RootMin.z);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>评估单列 (gx,gz)：最高体素顶面是否可作为站立落点。</summary>
+    private bool TryMakeSpawnAtColumn(VoxelWorld world, int gx, int gz,
+                                      Vector3Int gMin, Vector3Int gMax, float scale,
+                                      out Vector3 feetWorld, out int gyTop)
+    {
+        feetWorld = default;
+        gyTop = int.MinValue;
+
+        // 1) 该列最高占据体素（按砖从高到低查，空砖直接跳过）
+        int bx = gx >> 3, bz = gz >> 3;
+        int lx = gx & 7, lz = gz & 7;
+        int byTop = gMax.y >> 3;
+        int byBot = gMin.y >> 3;
+        for (int by = byTop; by >= byBot; by--)
+        {
+            if (!world.TryGetBrickAt(bx, by, bz, out VoxelWorld.Brick brick)) continue;
+            int lyTop = (by == byTop) ? Mathf.Min(7, gMax.y & 7) : 7;
+            int lyBot = (by == byBot) ? Mathf.Max(0, gMin.y & 7) : 0;
+            for (int ly = lyTop; ly >= lyBot; ly--)
+            {
+                int bit = (lz << 6) | (ly << 3) | lx;
+                if ((brick.occ[bit >> 5] & (1u << (bit & 31))) == 0u) continue;
+                gyTop = (by << 3) + ly;
+                break;
+            }
+            if (gyTop != int.MinValue) break;
+        }
+        if (gyTop == int.MinValue) return false;
+
+        // 2) 支撑检查：水平 4 邻列在 [gyTop-2, gyTop] 内有体素（排除 1 格细柱子/悬崖尖）
+        int support = 0;
+        for (int s = 0; s < 4; s++)
+        {
+            int nx = gx + (s == 0 ? 1 : (s == 1 ? -1 : 0));
+            int nz = gz + (s == 2 ? 1 : (s == 3 ? -1 : 0));
+            for (int d = 0; d <= 2; d++)
+            {
+                if (world.IsOccupiedGrid(nx, gyTop - d, nz)) { support++; break; }
+            }
+        }
+        if (support < 3) return false;
+
+        // 3) 净空检查：胶囊在该点不得与体素重叠（半径/高度与物理体一致）
+        Vector3 feet = world.GridToWorld(new Vector3(gx + 0.5f, gyTop + 1, gz + 0.5f));
+        feet.y += 0.05f * scale;   // 避免首帧微小穿透
+        if (CapsuleOverlapsVoxels(world, feet, colliderRadius, CapsuleHeight())) return false;
+
+        feetWorld = feet;
+        return true;
+    }
+
+    // ============================================================
     //  P0 临时碰撞环境：地面 + 四周边界盒（静态 BoxCollider，无渲染器）
     // ============================================================
 
@@ -536,6 +701,7 @@ public class CameraController : MonoBehaviour
             Destroy(_voxelColliderRoot);
             _voxelColliderRoot = null;
         }
+        _brickColliderObjects.Clear();
         _voxelColliderWorld = null;
         _voxelColliderBuilt = false;
     }
@@ -577,18 +743,9 @@ public class CameraController : MonoBehaviour
                     brickCount++;
 
                     Vector3 brickOriginWorld = world.GridToWorld(new Vector3(bx * bs, by * bs, bz * bs));
-                    var go = new GameObject("Brick_" + bx + "_" + by + "_" + bz);
-                    go.transform.SetParent(root.transform, false);
-                    go.transform.position = brickOriginWorld;
-
-                    for (int i = 0; i < _boxScratch.Count; i++)
-                    {
-                        BoxData bd = _boxScratch[i];
-                        var col = go.AddComponent<BoxCollider>();
-                        col.center = bd.center * scale;
-                        col.size   = bd.size * scale;
-                        boxCount++;
-                    }
+                    var go = CreateBrickColliderObject(bx, by, bz, brickOriginWorld, root.transform, scale, _boxScratch, out int brickBoxes);
+                    boxCount += brickBoxes;
+                    _brickColliderObjects[VoxelWorld.PackKey3(bx, by, bz)] = go;
                 }
             }
         }
@@ -602,6 +759,83 @@ public class CameraController : MonoBehaviour
 
         Debug.Log($"[CameraController] 体素碰撞体流式生成：砖={brickCount}，盒={boxCount}，" +
                   $"半径={radiusGrid}格，中心=({cg.x:0.#},{cg.y:0.#},{cg.z:0.#})");
+    }
+
+    /// <summary>按给定贪心盒列表创建一块砖的碰撞体 GO（不登记字典，由调用方决定）。</summary>
+    private static GameObject CreateBrickColliderObject(int bx, int by, int bz, Vector3 originWorld, Transform parent,
+                                                        float scale, List<BoxData> boxes, out int boxCount)
+    {
+        var go = new GameObject("Brick_" + bx + "_" + by + "_" + bz);
+        go.transform.SetParent(parent, false);
+        go.transform.position = originWorld;
+
+        boxCount = 0;
+        for (int i = 0; i < boxes.Count; i++)
+        {
+            BoxData bd = boxes[i];
+            var col = go.AddComponent<BoxCollider>();
+            col.center = bd.center * scale;
+            col.size   = bd.size * scale;
+            boxCount++;
+        }
+        return go;
+    }
+
+    /// <summary>
+    /// 外部删除体素后调用：只重建被删体素所在砖的流式 BoxCollider（局部脏砖刷新）。
+    /// 不在当前流式覆盖内的砖不处理（原本无 GO）；被删空的砖移除 GO 与全部盒。
+    /// </summary>
+    public void NotifyVoxelsChanged(IReadOnlyList<Vector3Int> sceneVoxels)
+    {
+        if (sceneVoxels == null || sceneVoxels.Count == 0) return;
+        if (!enableVoxelColliders || !_voxelColliderBuilt || _voxelColliderRoot == null) return;
+
+        VoxelWorld world = _voxelColliderWorld;
+        if (world == null || !ReferenceEquals(world, VoxelWorld.Active)) return;
+
+        _dirtyBrickScratch.Clear();
+        for (int i = 0; i < sceneVoxels.Count; i++)
+        {
+            Vector3Int g = world.SceneToGrid(sceneVoxels[i]);
+            _dirtyBrickScratch.Add(VoxelWorld.PackKey3(g.x >> 3, g.y >> 3, g.z >> 3));
+        }
+
+        const int bs = VoxelWorld.BrickSize;
+        float scale = world.VoxelScale;
+        int rebuilt = 0, cleared = 0, newBoxes = 0;
+
+        foreach (ulong key in _dirtyBrickScratch)
+        {
+            // 只处理当前流式覆盖内、原本有碰撞体 GO 的砖（原本空砖不会因删除变非空）
+            if (!_brickColliderObjects.TryGetValue(key, out GameObject oldGo)) continue;
+            _brickColliderObjects.Remove(key);
+            if (oldGo != null)
+            {
+                oldGo.SetActive(false);   // 立即禁用碰撞体，Destroy 帧末回收
+                Destroy(oldGo);
+            }
+
+            int bx = VoxelWorld.KeyAxisX(key);
+            int by = VoxelWorld.KeyAxisY(key);
+            int bz = VoxelWorld.KeyAxisZ(key);
+            if (!world.TryGetBrickAt(bx, by, bz, out VoxelWorld.Brick brick)) { cleared++; continue; }
+
+            _boxScratch.Clear();
+            DecomposeBrick(brick.occ, _brickGridScratch, _boxScratch);
+            if (_boxScratch.Count == 0) { cleared++; continue; }
+
+            Vector3 originWorld = world.GridToWorld(new Vector3(bx * bs, by * bs, bz * bs));
+            var go = CreateBrickColliderObject(bx, by, bz, originWorld, _voxelColliderRoot.transform, scale, _boxScratch, out int brickBoxes);
+            _brickColliderObjects[key] = go;
+            rebuilt++;
+            newBoxes += brickBoxes;
+        }
+
+        if (rebuilt > 0 || cleared > 0)
+        {
+            Physics.SyncTransforms();
+            Debug.Log($"[CameraController] 碰撞体局部刷新：脏砖={_dirtyBrickScratch.Count}，重建砖={rebuilt}（{newBoxes} 盒），删空移除砖={cleared}");
+        }
     }
 
     /// <summary>重力行走跨步：前方当前高度被体素挡住时，尝试抬升 ≤ maxStepHeight 的整数体素层，直到前后都无重叠。</summary>

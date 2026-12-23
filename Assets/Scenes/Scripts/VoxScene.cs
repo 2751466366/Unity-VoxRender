@@ -175,9 +175,45 @@ public class VoxScene : MonoBehaviour
 
         BakedVersion++;
 
+        // 打印合并后的场景包围盒（活跃体素 AABB，端点均含）
+        LogSceneBounds(label, provider.voxelElements);
+
         Debug.Log($"[VoxScene] '{name}' Bake 完成：放置={placed}" + (failed > 0 ? $"（失败 {failed}）" : "") +
                   $"，体素={provider.voxelElements.Count}，材质={provider.materialElements.Count}，" +
                   $"版本={BakedVersion}");
+    }
+
+    /// <summary>统计并打印活跃体素（跳过 materialIndex &lt; 0 墓碑）的包围盒最小/最大角，端点均含。</summary>
+    static void LogSceneBounds(string label, List<VoxelElement> voxels)
+    {
+        bool any = false;
+        int mnx = 0, mny = 0, mnz = 0, mxx = 0, mxy = 0, mxz = 0;
+        for (int i = 0; i < voxels.Count; i++)
+        {
+            var v = voxels[i];
+            if (v.materialIndex < 0) continue;
+            Vector3Int c = v.worldPos;
+            if (!any)
+            {
+                mnx = mxx = c.x; mny = mxy = c.y; mnz = mxz = c.z;
+                any = true;
+            }
+            else
+            {
+                if (c.x < mnx) mnx = c.x; if (c.x > mxx) mxx = c.x;
+                if (c.y < mny) mny = c.y; if (c.y > mxy) mxy = c.y;
+                if (c.z < mnz) mnz = c.z; if (c.z > mxz) mxz = c.z;
+            }
+        }
+
+        if (!any)
+        {
+            Debug.LogWarning($"{label} 场景包围盒：无活跃体素");
+            return;
+        }
+
+        Debug.Log($"{label} 场景包围盒：最小角=({mnx},{mny},{mnz})，最大角=({mxx},{mxy},{mxz})，" +
+                  $"尺寸=({mxx - mnx + 1},{mxy - mny + 1},{mxz - mnz + 1})");
     }
 
     /// <summary>
@@ -228,20 +264,43 @@ public static class VoxAlign
     }
 
     /// <summary>
-    /// 旋转 90° 后，旋转体相对锚点的 AABB 最小偏移。
+    /// 旋转 90° 后，体素体（局部占据 [0, size-1]）相对锚点的 AABB 最小偏移。
     /// 用来把「放置后占地的最小角」换算成 <see cref="VoxDataProvider.EmitPlacement"/> 需要的轴心锚点。
+    /// ⚠ 必须用 size-1（体素格点）而不是 size（连续包围盒）：用 size 时旋转轴为负向的轴会多偏 1 格，
+    ///   导致旋转放置的部件与相邻部件错开 1 个体素（如 City-1 的 sidewalk_quarter 旋转件）。
     /// </summary>
     public static Vector3Int RotatedMinOffset(Quaternion q, Vector3Int size)
     {
+        Vector3Int hi = size - Vector3Int.one;
         Vector3Int mn = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue);
         for (int c = 0; c < 8; c++)
         {
-            var p = new Vector3((c & 1) != 0 ? size.x : 0,
-                                (c & 2) != 0 ? size.y : 0,
-                                (c & 4) != 0 ? size.z : 0);
+            var p = new Vector3((c & 1) != 0 ? hi.x : 0,
+                                (c & 2) != 0 ? hi.y : 0,
+                                (c & 4) != 0 ? hi.z : 0);
             mn = Vector3Int.Min(mn, Round(q * p));
         }
         return mn;
+    }
+
+    /// <summary>
+    /// 旋转 90° 后，体素体（局部占据 [0, size-1]）相对锚点的 AABB 最小/最大偏移（均含端点）。
+    /// 与 <see cref="RotatedMinOffset"/> 同语义，额外给出最大角，用于日志核对真实占地。
+    /// </summary>
+    public static void RotatedVoxelBounds(Quaternion q, Vector3Int size, out Vector3Int min, out Vector3Int max)
+    {
+        Vector3Int hi = size - Vector3Int.one;
+        min = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue);
+        max = new Vector3Int(int.MinValue, int.MinValue, int.MinValue);
+        for (int c = 0; c < 8; c++)
+        {
+            var p = new Vector3((c & 1) != 0 ? hi.x : 0,
+                                (c & 2) != 0 ? hi.y : 0,
+                                (c & 4) != 0 ? hi.z : 0);
+            Vector3Int r = Round(q * p);
+            min = Vector3Int.Min(min, r);
+            max = Vector3Int.Max(max, r);
+        }
     }
 
     /// <summary>四元数强制吸附到最近的 90° 倍数。</summary>

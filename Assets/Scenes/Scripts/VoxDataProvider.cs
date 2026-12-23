@@ -144,7 +144,8 @@ public class VoxDataProvider : MonoBehaviour
         sources[voxFilePath] = src;
 
         Debug.Log($"[VoxDataProvider] 已解析源 '{voxFilePath}'，句柄={src.handle}，局部体素={src.local.Length}，" +
-                  $"包围盒={src.bounds.min}~(={src.bounds.max})，材质基址={src.materialBase}");
+                  $"局部包围盒 最小角={src.bounds.min}，最大角={src.bounds.max - Vector3Int.one}，" +
+                  $"尺寸=({src.bounds.size.x},{src.bounds.size.y},{src.bounds.size.z})，材质基址={src.materialBase}");
         return src;
     }
 
@@ -470,17 +471,35 @@ public class VoxDataProvider : MonoBehaviour
             int sy = Mathf.Max(1, (int)model.LocalSize.Y);
             int sz = Mathf.Max(1, (int)model.LocalSize.Z);
 
-            // chunk 在 VOX 文件内的全局偏移（Vox→Unity: Y↔Z 交换，四舍五入到整数）
+            // VoxReader 的 GlobalPosition 是「tight bounds 中心」= nTRN 平移 t + centerOff；
+            // 反推回原始平移 t（整数），它是模型 pivot=floor(size/2) 的世界坐标（MagicaVoxel 语义，
+            // 与 VoxFastReader 同约定）。
+            VoxReader.Vector3 centerOff = ComputeCenterOffset(model.GlobalRotation, sx, sy, sz);
+            float tx = model.GlobalPosition.X - centerOff.X;
+            float ty = model.GlobalPosition.Y - centerOff.Y;
+            float tz = model.GlobalPosition.Z - centerOff.Z;
             Vector3Int chunkOffset = new Vector3Int(
-                Mathf.RoundToInt(model.GlobalPosition.X),
-                Mathf.RoundToInt(model.GlobalPosition.Z),
-                Mathf.RoundToInt(model.GlobalPosition.Y));
+                Mathf.RoundToInt(tx),
+                Mathf.RoundToInt(tz),   // Vox→Unity: Y↔Z
+                Mathf.RoundToInt(ty));
 
-            // chunk 旋转（Vox→Unity 坐标系转换）
-            Quaternion rot = Matrix3ToQuaternion(model.GlobalRotation);
+            // 模型 pivot（Vox 空间整数格）= floor(size/2)
+            int pivX = sx / 2, pivY = sy / 2, pivZ = sz / 2;
 
-            // chunk 中心在局部空间的位置（含 YZ 交换）
-            Vector3 chunkCenterLocal = new Vector3(sx * 0.5f, sz * 0.5f, sy * 0.5f);
+            // 90° 旋转的精确整数映射（Vox 空间，相对 pivot）：out[r] = sign * v[src]
+            int[] outSrc = new int[3];
+            int[] outSign = new int[3];
+            for (int r = 0; r < 3; r++)
+            {
+                int c = 0, sign = 0;
+                for (int k = 0; k < 3; k++)
+                {
+                    int m = model.GlobalRotation[r, k];
+                    if (m != 0) { c = k; sign = m; break; }
+                }
+                outSrc[r] = c;
+                outSign[r] = sign;
+            }
 
             foreach (var voxel in model.Voxels)
             {
@@ -490,12 +509,14 @@ public class VoxDataProvider : MonoBehaviour
                 if (ix < 0 || ix >= sx || iy < 0 || iy >= sy || iz < 0 || iz >= sz)
                     continue;
 
-                // 体素相对于 chunk 中心的局部偏移（含 YZ 交换）
-                Vector3 localOffset = new Vector3(ix, iz, iy) - chunkCenterLocal;
-                // 绕模型自身中心旋转，但模型的最小角落在 chunkOffset 上：
-                // _t 是最小角而不是中心，减掉再补回来（无旋转时两者完全抵消）
-                Vector3 worldOffset = rot * localOffset + chunkCenterLocal;
-                Vector3Int pos = parentOffset + chunkOffset + RoundToInt(worldOffset);
+                // Vox 空间相对 pivot 坐标 (v0,v1,v2) → 旋转后的 Vox 空间偏移 (r0,r1,r2)
+                int v0 = ix - pivX, v1 = iy - pivY, v2 = iz - pivZ;
+                int r0 = outSign[0] * (outSrc[0] == 0 ? v0 : (outSrc[0] == 1 ? v1 : v2));
+                int r1 = outSign[1] * (outSrc[1] == 0 ? v0 : (outSrc[1] == 1 ? v1 : v2));
+                int r2 = outSign[2] * (outSrc[2] == 0 ? v0 : (outSrc[2] == 1 ? v1 : v2));
+
+                // Vox→Unity: (r0, r2, r1)
+                Vector3Int pos = parentOffset + chunkOffset + new Vector3Int(r0, r2, r1);
 
                 int rawColorIndex = colorIndexFwdMap[voxel.ColorIndex]; // remapped → raw
                 outVoxels.Add(new VoxelElement
@@ -505,6 +526,20 @@ public class VoxDataProvider : MonoBehaviour
                 });
             }
         }
+    }
+
+    /// <summary>VoxReader Helper.ExtractModels 的 tight bounds 中心相对 nTRN 平移的偏移量（整数量）。</summary>
+    static VoxReader.Vector3 ComputeCenterOffset(VoxReader.Matrix3 rot, int sx, int sy, int sz)
+    {
+        int hx = sx / 2, hy = sy / 2, hz = sz / 2;
+        VoxReader.Vector3 a = rot.RotateIndex(new VoxReader.Vector3(-hx, -hy, -hz));
+        VoxReader.Vector3 b = rot.RotateIndex(new VoxReader.Vector3(sx - 1 - hx, sy - 1 - hy, sz - 1 - hz));
+        int minX = Mathf.Min(a.X, b.X), minY = Mathf.Min(a.Y, b.Y), minZ = Mathf.Min(a.Z, b.Z);
+        int maxX = Mathf.Max(a.X, b.X), maxY = Mathf.Max(a.Y, b.Y), maxZ = Mathf.Max(a.Z, b.Z);
+        return new VoxReader.Vector3(
+            minX + (maxX - minX + 1) / 2,
+            minY + (maxY - minY + 1) / 2,
+            minZ + (maxZ - minZ + 1) / 2);
     }
 
     /// <summary>
@@ -525,29 +560,6 @@ public class VoxDataProvider : MonoBehaviour
     {
         float ax = Mathf.Abs(q.x), ay = Mathf.Abs(q.y), az = Mathf.Abs(q.z), aw = Mathf.Abs(q.w);
         return ax < 1e-4f && ay < 1e-4f && az < 1e-4f && aw > 1f - 1e-4f;
-    }
-
-    /// <summary>将 VoxReader.Matrix3（Vox 坐标系）转换为 Unity Quaternion。
-    /// 自动完成 Vox→Unity 的 Y/Z 轴交换。</summary>
-    static Quaternion Matrix3ToQuaternion(VoxReader.Matrix3 m)
-    {
-        float m00 = m[0, 0], m01 = m[0, 1], m02 = m[0, 2];
-        float m10 = m[1, 0], m11 = m[1, 1], m12 = m[1, 2];
-        float m20 = m[2, 0], m21 = m[2, 1], m22 = m[2, 2];
-
-        // Vox→Unity: X→X, Y→Z, Z→Y
-        // R_unity = SwapYZ * R_vox * SwapYZ
-        float u00 = m00,  u01 = m02,  u02 = m01;
-        float u10 = m20,  u11 = m22,  u12 = m21;
-        float u20 = m10,  u21 = m12,  u22 = m11;
-
-        Matrix4x4 mat = new Matrix4x4();
-        mat[0,0] = u00; mat[0,1] = u01; mat[0,2] = u02;
-        mat[1,0] = u10; mat[1,1] = u11; mat[1,2] = u12;
-        mat[2,0] = u20; mat[2,1] = u21; mat[2,2] = u22;
-        mat[3,3] = 1f;
-
-        return mat.rotation;
     }
 }
 

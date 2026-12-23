@@ -45,6 +45,7 @@ static bool                  s_Ready          = false;
 
 static VkBufferObj   s_Staging;
 static VkDeviceSize  s_StagingCursor = 0;
+static bool          s_StagingBatch  = false;   // true = 正在录一批引用 staging 的命令，禁止回绕/销毁
 
 static struct ViewEntry
 {
@@ -262,6 +263,26 @@ static bool StagingReserve(VkDeviceSize need)
     return true;
 }
 
+void VoxVkStaging_BeginBatch(VkDeviceSize totalBytes)
+{
+    VoxVkDeviceCtx* c = VoxVk_Device();
+    if (!c->ready) return;
+
+    // 上一批录制的命令缓冲已提交过：先等 GPU 空闲，保证重置游标/重建 staging
+    // 不会踩到尚在执行中的旧命令（正常路径调用方已 WaitOwn，这里是兜底）。
+    c->vkDeviceWaitIdle(c->device);
+
+    if (totalBytes > 0 && (s_Staging.buffer == VK_NULL_HANDLE || s_Staging.size < totalBytes))
+        StagingReserve(totalBytes);
+    s_StagingCursor = 0;
+    s_StagingBatch  = true;
+}
+
+void VoxVkStaging_EndBatch()
+{
+    s_StagingBatch = false;
+}
+
 VkStagingSlice VoxVkStaging_Alloc(VkDeviceSize size, VkDeviceSize align)
 {
     VkStagingSlice s{};
@@ -279,7 +300,16 @@ VkStagingSlice VoxVkStaging_Alloc(VkDeviceSize size, VkDeviceSize align)
     VkDeviceSize off = VoxVkAlignUp(s_StagingCursor, align);
     if (off + size > s_Staging.size)
     {
-        // 环回：等设备空闲保证旧录制已消费完
+        if (s_StagingBatch)
+        {
+            // 批次内溢出：此时已有 vkCmdCopyBuffer 引用了这块 staging（尚未提交），
+            // 既不能复用开头区域也不能销毁重建 → 明确失败，交给调用方上报。
+            VkSetMessage("staging 批次容量不足：本次 %llu 字节，已用 %llu / 共 %llu 字节",
+                         (unsigned long long)size, (unsigned long long)off,
+                         (unsigned long long)s_Staging.size);
+            return s;
+        }
+        // 非批次（兜底）：等设备空闲保证旧录制已消费完，再整块复用
         c->vkDeviceWaitIdle(c->device);
         off = 0;
         if (size > s_Staging.size)

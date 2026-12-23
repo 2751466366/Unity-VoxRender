@@ -77,6 +77,7 @@ void VoxVkScene_Release()
     s_Scene.brickCount = 0;
     s_Scene.emissiveCount = 0;
     s_Scene.emissivePower = 0.0;
+    s_Scene.emissiveCapacity = 0;
     s_Scene.ready = false;
     s_Scene.cpu.Clear();
 }
@@ -133,6 +134,7 @@ bool VoxVkScene_Build(const RTSceneDesc* desc, VkCommandBuffer cmd)
     const uint32_t emCount = hasEmissive ? (uint32_t)desc->emissiveCount : 1u;   // 至少 1 项：描述符必须合法
     s_Scene.emissiveCount = hasEmissive ? desc->emissiveCount : 0;
     s_Scene.emissivePower = hasEmissive ? (double)desc->emissiveTotalPower : 0.0;
+    s_Scene.emissiveCapacity = emCount;   // 运行期 UPDATE_EMISSIVE 的上限（删除只减不增）
     g->emissiveCount = s_Scene.emissiveCount;
     g->emissivePower = s_Scene.emissivePower;
 
@@ -181,6 +183,22 @@ bool VoxVkScene_Build(const RTSceneDesc* desc, VkCommandBuffer cmd)
     }
 
     // ---------- 3) 上传 CPU 数据 ----------
+    // staging 批次：一次性算足本批全部上传字节。
+    // 否则 bricks(14MB) 拷完后再传 cells(233MB) 时，staging 会因容量不足被销毁重建，
+    // 而 bricks 的 vkCmdCopyBuffer 还录在未提交的命令缓冲里、引用着旧 staging —— 
+    // GPU 读到无效内存，bricks buffer 变成垃圾（表现：整个场景只零星命中几个体素）。
+    const VkDeviceSize uploadBytes =
+        (VkDeviceSize)brickCount * VOXRT_BRICK_RECORD_BYTES +
+        (VkDeviceSize)s_Scene.cpu.cells.size() * 4ull +
+        (VkDeviceSize)matCount * 48ull +
+        (VkDeviceSize)emCount * 16ull +
+        (VkDeviceSize)emCount * 8ull +
+        (VkDeviceSize)chunkCount * 8ull +
+        (VkDeviceSize)brickCount * 24ull +
+        (VkDeviceSize)chunkCount * sizeof(VkAccelerationStructureInstanceKHR) +
+        256ull;
+    VoxVkStaging_BeginBatch(uploadBytes);
+
     uint8_t* brickBytes = new uint8_t[brickCount * (size_t)VOXRT_BRICK_RECORD_BYTES];
     memcpy(brickBytes, s_Scene.cpu.bricks.data(), brickCount * (size_t)VOXRT_BRICK_RECORD_BYTES);
 
@@ -218,6 +236,7 @@ bool VoxVkScene_Build(const RTSceneDesc* desc, VkCommandBuffer cmd)
 
     if (!ok)
     {
+        VoxVkStaging_EndBatch();
         VkSetMessage("BUILD_SCENE 失败：缓冲上传录制失败");
         VoxVkScene_Release();
         return false;
@@ -392,6 +411,7 @@ bool VoxVkScene_Build(const RTSceneDesc* desc, VkCommandBuffer cmd)
 
     ok = VoxVkBuf_Upload(cmd, s_Scene.instances, insts.data(),
                          (VkDeviceSize)tlasPrimCount * sizeof(VkAccelerationStructureInstanceKHR));
+    VoxVkStaging_EndBatch();
     if (!ok)
     {
         VkSetMessage("BUILD_SCENE 失败：TLAS instance 缓冲上传失败");
@@ -528,24 +548,41 @@ bool VoxVkScene_UpdateVoxels(const RTVoxelDelta* delta, VkCommandBuffer cmd)
         VK_ACCESS_TRANSFER_WRITE_BIT);
 
     // 整条 96B 砖记录
+    // staging 批次：预留本批全部上传字节（cell 切片每次按 16B 对齐占位）
+    const VkDeviceSize uploadBytes =
+        (VkDeviceSize)er.changedBricks.size() * VOXRT_BRICK_RECORD_BYTES +
+        (VkDeviceSize)er.cellWrites.size() * 16ull + 64ull;
+    VoxVkStaging_BeginBatch(uploadBytes);
+
+    bool stagingOk = true;
     const VkDeviceSize stride = VOXRT_BRICK_RECORD_BYTES;
     for (uint32_t idx : er.changedBricks)
     {
         VkStagingSlice s = VoxVkStaging_Alloc(stride, 16);
-        if (!s.valid) break;
+        if (!s.valid) { stagingOk = false; break; }
         memcpy(s.mapped, &s_Scene.cpu.bricks[idx], (size_t)stride);
         VkBufferCopy r{ s.offset, (VkDeviceSize)idx * stride, stride };
         c->vkCmdCopyBuffer(cmd, s.buffer, s_Scene.bricks.buffer, 1, &r);
     }
 
     // per-cell dword（可能一次性 512 条：新分配的 per-cell 表要整块刷）
-    for (const VoxCellWrite& w : er.cellWrites)
+    if (stagingOk)
     {
-        VkStagingSlice s = VoxVkStaging_Alloc(4u, 16);
-        if (!s.valid) break;
-        memcpy(s.mapped, &w.value, 4u);
-        VkBufferCopy r{ s.offset, (VkDeviceSize)w.cellIndex * 4ull, 4u };
-        c->vkCmdCopyBuffer(cmd, s.buffer, s_Scene.cells.buffer, 1, &r);
+        for (const VoxCellWrite& w : er.cellWrites)
+        {
+            VkStagingSlice s = VoxVkStaging_Alloc(4u, 16);
+            if (!s.valid) { stagingOk = false; break; }
+            memcpy(s.mapped, &w.value, 4u);
+            VkBufferCopy r{ s.offset, (VkDeviceSize)w.cellIndex * 4ull, 4u };
+            c->vkCmdCopyBuffer(cmd, s.buffer, s_Scene.cells.buffer, 1, &r);
+        }
+    }
+    VoxVkStaging_EndBatch();
+    if (!stagingOk)
+    {
+        VkSetMessage("UPDATE_VOXELS 失败：staging 分配失败（%zu 砖 / %zu 格）",
+                     er.changedBricks.size(), er.cellWrites.size());
+        return false;
     }
 
     if (c->vkFlushMappedMemoryRanges)
@@ -563,5 +600,56 @@ bool VoxVkScene_UpdateVoxels(const RTVoxelDelta* delta, VkCommandBuffer cmd)
                      er.changedBricks.size(), er.cellWrites.size(),
                      er.skippedMissing, er.skippedHeadroom);
 
+    return true;
+}
+
+// ============================================================================
+//  UPDATE_EMISSIVE —— 运行期更新 NEE 自发光光源表（AS 完全不动）
+// ============================================================================
+bool VoxVkScene_UpdateEmissive(const RTEmissiveUpdate* upd, VkCommandBuffer cmd)
+{
+    if (!s_Scene.ready || !upd) return false;
+    if (upd->count < 0 || (uint32_t)upd->count > s_Scene.emissiveCapacity)
+    {
+        VkSetMessage("UPDATE_EMISSIVE：光源数 %d 超出容量 %u", upd->count, s_Scene.emissiveCapacity);
+        return false;
+    }
+
+    VoxVkDeviceCtx* c = VoxVk_Device();
+    if (!c->ready) return false;
+
+    if (upd->count > 0)
+    {
+        if (!upd->lights || !upd->alias)
+        {
+            VkSetMessage("UPDATE_EMISSIVE：lights/alias 为空（count=%d）", upd->count);
+            return false;
+        }
+
+        // 先等上一帧光追着色器读完旧光源表，再覆盖
+        VoxVkCmd_MemoryBarrier(cmd,
+            VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT);
+
+        VoxVkStaging_BeginBatch((VkDeviceSize)upd->count * 16ull +
+                                (VkDeviceSize)upd->count * 8ull + 64ull);
+        bool ok = VoxVkBuf_Upload(cmd, s_Scene.emissive, upd->lights, (VkDeviceSize)upd->count * 16u);
+        ok = ok && VoxVkBuf_Upload(cmd, s_Scene.alias, upd->alias, (VkDeviceSize)upd->count * 8u);
+        VoxVkStaging_EndBatch();
+        if (!ok)
+        {
+            VkSetMessage("UPDATE_EMISSIVE：上传失败（count=%d）", upd->count);
+            return false;
+        }
+
+        VoxVkCmd_MemoryBarrier(cmd,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, VK_ACCESS_SHADER_READ_BIT);
+    }
+
+    s_Scene.emissiveCount = upd->count;
+    s_Scene.emissivePower = (upd->count > 0) ? (double)upd->totalPower : 0.0;
     return true;
 }

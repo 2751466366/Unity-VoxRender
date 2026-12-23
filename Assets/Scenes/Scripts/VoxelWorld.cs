@@ -360,6 +360,122 @@ public sealed class VoxelWorld
     // ============================================================
 
     /// <summary>
+    /// 沿射线把路径上碰到的所有占据体素删除（DDA 逐格删穿，命中后不停止继续走到包围盒边界）。
+    /// worldRo / worldRd / maxDist 为世界空间单位；removed 收集被删体素的 scene-space 坐标（不重复）。
+    /// 返回实际删除数量。只清 occ 位、不删砖记录（与插件静态砖表保持一致，AS 不重建）。
+    /// </summary>
+    public int RemoveAlongRay(Vector3 worldRo, Vector3 worldRd, float maxDist, List<Vector3Int> removed)
+    {
+        if (bricks.Count == 0 || maxDist <= 0f) return 0;
+
+        float len = worldRd.magnitude;
+        if (len < 1e-8f) return 0;
+        Vector3 rd = worldRd / len;
+
+        Vector3 ro = WorldToGrid(worldRo);
+        float maxGridDist = (VoxelScale > 0f) ? maxDist / VoxelScale : maxDist;
+
+        // 活跃包围盒（grid 空间整数格边界）
+        Vector3 gMin = (Vector3)(ActiveMin - RootMin);
+        Vector3 gMax = (Vector3)(ActiveMax - RootMin + Vector3Int.one);
+        int minCX = (int)gMin.x, minCY = (int)gMin.y, minCZ = (int)gMin.z;
+        int maxCX = (int)gMax.x, maxCY = (int)gMax.y, maxCZ = (int)gMax.z;
+
+        // slab：射线与包围盒求交（t 为 grid 距离）
+        float tEnter = 0f;
+        float tExit = maxGridDist;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = ro[axis];
+            float d = rd[axis];
+            if (Mathf.Abs(d) < 1e-8f)
+            {
+                if (o < gMin[axis] || o > gMax[axis]) return 0;
+                continue;
+            }
+            float inv = 1f / d;
+            float t1 = (gMin[axis] - o) * inv;
+            float t2 = (gMax[axis] - o) * inv;
+            if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tEnter) tEnter = t1;
+            if (t2 < tExit) tExit = t2;
+            if (tEnter > tExit) return 0;
+        }
+        if (tExit < 0f) return 0;
+        if (tEnter < 0f) tEnter = 0f;
+
+        // 进入点（沿方向推 1e-4 格，避免恰好落在格边界平面时起步格偏到前一格）
+        Vector3 p = ro + rd * (tEnter + 1e-4f);
+        int cx = Mathf.FloorToInt(p.x);
+        int cy = Mathf.FloorToInt(p.y);
+        int cz = Mathf.FloorToInt(p.z);
+
+        int sx = rd.x > 1e-8f ? 1 : (rd.x < -1e-8f ? -1 : 0);
+        int sy = rd.y > 1e-8f ? 1 : (rd.y < -1e-8f ? -1 : 0);
+        int sz = rd.z > 1e-8f ? 1 : (rd.z < -1e-8f ? -1 : 0);
+
+        float tDeltaX = (sx != 0) ? Mathf.Abs(1f / rd.x) : float.PositiveInfinity;
+        float tDeltaY = (sy != 0) ? Mathf.Abs(1f / rd.y) : float.PositiveInfinity;
+        float tDeltaZ = (sz != 0) ? Mathf.Abs(1f / rd.z) : float.PositiveInfinity;
+
+        float tMaxX = NextBoundaryT(ro.x, rd.x, cx, sx);
+        float tMaxY = NextBoundaryT(ro.y, rd.y, cy, sy);
+        float tMaxZ = NextBoundaryT(ro.z, rd.z, cz, sz);
+
+        int removedCount = 0;
+        ulong cachedKey = ulong.MaxValue;
+        Brick cachedBrick = null;
+
+        for (int step = 0; step < 16384; step++)
+        {
+            if (cx < minCX || cx >= maxCX || cy < minCY || cy >= maxCY || cz < minCZ || cz >= maxCZ)
+                break; // 走出活跃包围盒
+
+            // 只有跨砖边界的格才查字典（连续格复用同一块砖）
+            ulong key = PackKey3(cx >> 3, cy >> 3, cz >> 3);
+            if (key != cachedKey)
+            {
+                cachedKey = key;
+                bricks.TryGetValue(key, out cachedBrick);
+            }
+
+            if (cachedBrick != null)
+            {
+                int bit = ((cz & 7) << 6) | ((cy & 7) << 3) | (cx & 7);
+                uint mask = 1u << (bit & 31);
+                if ((cachedBrick.occ[bit >> 5] & mask) != 0u)
+                {
+                    cachedBrick.occ[bit >> 5] &= ~mask;
+                    removed?.Add(GridToScene(cx, cy, cz));
+                    removedCount++;
+                }
+            }
+
+            // 沿最小 tMax 的轴前进一步
+            if (tMaxX <= tMaxY && tMaxX <= tMaxZ)
+            {
+                if (tMaxX > tExit) break;
+                cx += sx;
+                tMaxX += tDeltaX;
+            }
+            else if (tMaxY <= tMaxZ)
+            {
+                if (tMaxY > tExit) break;
+                cy += sy;
+                tMaxY += tDeltaY;
+            }
+            else
+            {
+                if (tMaxZ > tExit) break;
+                cz += sz;
+                tMaxZ += tDeltaZ;
+            }
+        }
+
+        return removedCount;
+    }
+
+    /// <summary>
     /// 射线拾取初始静态网格中第一个被命中的占据体素。
     /// worldRo / worldRd / maxDist 均为世界空间单位；返回命中体素、面法线、材质。
     /// </summary>
