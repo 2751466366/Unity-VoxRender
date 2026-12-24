@@ -24,6 +24,9 @@ public class VoxelLineCutter : MonoBehaviour
     [Tooltip("屏幕线段采样步长（像素）；越小采样射线越密")]
     public float sampleStepPixels = 4f;
 
+    [Tooltip("切缝粗细（体素格半径）：0 = 单格宽（1 格），1 = 3 格宽，2 = 5 格宽，以此类推（越大越耗 CPU）")]
+    public int cutRadius = 0;
+
     [Tooltip("单次划线采样射线数上限（防异常）")]
     public int maxSamples = 4096;
 
@@ -119,12 +122,13 @@ public class VoxelLineCutter : MonoBehaviour
         float maxDist = Mathf.Max(1f, boxSize.magnitude + Mathf.Abs(world.VoxelScale) + 1f);
 
         _removed.Clear();
+        int radius = Mathf.Max(0, cutRadius);
         for (int i = 0; i < n; i++)
         {
             float t = (n <= 1) ? 0f : (float)i / (n - 1);
             Vector2 sp = Vector2.Lerp(a, b, t);
             Ray ray = _cam.ScreenPointToRay(new Vector3(sp.x, sp.y, 0f));
-            world.RemoveAlongRay(ray.origin, ray.direction, maxDist, _removed);
+            world.RemoveAlongRay(ray.origin, ray.direction, maxDist, _removed, radius);
         }
 
         if (_removed.Count == 0)
@@ -148,7 +152,7 @@ public class VoxelLineCutter : MonoBehaviour
             _cameraRender.ResetAccumulation();
 
         if (verboseLogging)
-            Debug.Log($"[VoxelLineCutter] 划线删除：采样射线={n}，删除体素={_removed.Count}，用时={sw.ElapsedMilliseconds}ms");
+            Debug.Log($"[VoxelLineCutter] 划线删除：采样射线={n}，删除体素={_removed.Count}，粗细={2 * radius + 1}格，用时={sw.ElapsedMilliseconds}ms");
     }
 
     private void OnGUI()

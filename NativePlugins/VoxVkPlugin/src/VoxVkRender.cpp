@@ -41,7 +41,7 @@ struct VoxVkFrameConstants
     float params0[4];     // jitterX, jitterY, width, height
     float params1[4];     // maxDepth, frameIndex, reset, writeGuides
     float params2[4];     // voxelScale, chunkCount, emissiveCount, emissivePower
-    float flags[4];       // x = useRR, y = 诊断档位
+    float flags[4];       // x = useRR, y = 诊断档位, z = emissiveScale(自发光亮度增益), w 保留
 };
 static_assert(sizeof(VoxVkFrameConstants) == 336, "FrameCB 必须是 336 字节");
 
@@ -455,6 +455,7 @@ bool VoxVkRender_Submit(const RTRenderDesc* desc)
 
     fc.flags[0] = (desc->writeGuides & VOXRT_GUIDE_RR) ? 1.0f : 0.0f;
     fc.flags[1] = (float)DiagLevelEff();
+    fc.flags[2] = (desc->emissiveScale > 0.0f) ? desc->emissiveScale : 1.0f;
 
     memcpy((uint8_t*)s_CbRing.mapped + slot * kCbStride, &fc, sizeof(fc));
     if (c->vkFlushMappedMemoryRanges)

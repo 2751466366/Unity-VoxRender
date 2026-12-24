@@ -254,6 +254,12 @@ bool VoxVkRender_LastPixel(float out[4], unsigned* atX, unsigned* atY);
 void VoxVkRender_Reset();
 
 // ============================================================================
+//  Post：Bloom 后处理（RT_EVENT_POST）
+// ============================================================================
+bool VoxVkPost_Submit(const RTPostDesc* desc);
+void VoxVkPost_Shutdown();
+
+// ============================================================================
 //  NGX（DLSS-SR / DLSS-RR）
 // ============================================================================
 bool VoxNgx_Init(const DLSSInitData* data);

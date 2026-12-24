@@ -26,7 +26,7 @@ RenderSettings:
   m_AmbientIntensity: 1
   m_AmbientMode: 0
   m_SubtractiveShadowColor: {r: 0.42, g: 0.478, b: 0.627, a: 1}
-  m_SkyboxMaterial: {fileID: 2100000, guid: e74aa098d42e6fd458b5226995b9686b, type: 2}
+  m_SkyboxMaterial: {fileID: 2100000, guid: 27c47009aa121994a87b0b15568b735b, type: 2}
   m_HaloStrength: 0.5
   m_FlareStrength: 1
   m_FlareFadeSpeed: 3
@@ -166,7 +166,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 039da382c5b1af1478f29389f7918d5b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  voxFilePath: Assets/Scenes/Vox/room.vox
+  voxFilePath: Assets/Scenes/Vox/gull_bay_xxl.vox
   localPosition: {x: 0, y: 0, z: 0}
   localEuler90: {x: 0, y: 0, z: 0}
   active: 1
@@ -410,12 +410,17 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   maxBounceDepth: 3
+  voxelLightIntensity: 10
   suppressUnitySceneRender: 1
   skySource: 0
-  skySolidColor: {r: 0.05, g: 0.06, b: 0.08, a: 1}
+  skySolidColor: {r: 0.11320752, g: 0.11320752, b: 0.11320752, a: 1}
   enableDLSS: 1
   dlssMode: 1
   dlssQuality: 5
+  enableBloom: 1
+  bloomThreshold: 1
+  bloomIntensity: 0.1
+  bloomSoftKnee: 0.5
 --- !u!135 &963194231
 SphereCollider:
   m_ObjectHideFlags: 0
@@ -478,6 +483,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   enableCutting: 1
   sampleStepPixels: 4
+  cutRadius: 0
   maxSamples: 4096
   resetAccumulation: 0
   verboseLogging: 1
@@ -512,7 +518,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 039da382c5b1af1478f29389f7918d5b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  voxFilePath: Assets/Scenes/Vox/castle-all.vox
+  voxFilePath: Assets/Scenes/Vox/castle-dpc.vox
   localPosition: {x: 0, y: 0, z: 0}
   localEuler90: {x: 0, y: 0, z: 0}
   active: 1

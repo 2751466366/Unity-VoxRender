@@ -362,9 +362,11 @@ public sealed class VoxelWorld
     /// <summary>
     /// 沿射线把路径上碰到的所有占据体素删除（DDA 逐格删穿，命中后不停止继续走到包围盒边界）。
     /// worldRo / worldRd / maxDist 为世界空间单位；removed 收集被删体素的 scene-space 坐标（不重复）。
+    /// radius 为切缝粗细（体素格）：&lt;= 0 只删路径单格（1 格宽）；&gt;= 1 时沿路径每 radius 步
+    /// 清一个 (2·radius+1)³ 立方体（= 2·radius+1 格宽）。
     /// 返回实际删除数量。只清 occ 位、不删砖记录（与插件静态砖表保持一致，AS 不重建）。
     /// </summary>
-    public int RemoveAlongRay(Vector3 worldRo, Vector3 worldRd, float maxDist, List<Vector3Int> removed)
+    public int RemoveAlongRay(Vector3 worldRo, Vector3 worldRd, float maxDist, List<Vector3Int> removed, int radius = 0)
     {
         if (bricks.Count == 0 || maxDist <= 0f) return 0;
 
@@ -426,29 +428,42 @@ public sealed class VoxelWorld
         ulong cachedKey = ulong.MaxValue;
         Brick cachedBrick = null;
 
+        // 粗细：radius <= 0 只删路径单格；radius > 0 沿路径每 radius 步清一个 (2·radius+1)³ 立方体
+        int spacing = Mathf.Max(1, radius);
+        int untilBrush = 0;
+
         for (int step = 0; step < 16384; step++)
         {
             if (cx < minCX || cx >= maxCX || cy < minCY || cy >= maxCY || cz < minCZ || cz >= maxCZ)
                 break; // 走出活跃包围盒
 
-            // 只有跨砖边界的格才查字典（连续格复用同一块砖）
-            ulong key = PackKey3(cx >> 3, cy >> 3, cz >> 3);
-            if (key != cachedKey)
+            if (radius <= 0)
             {
-                cachedKey = key;
-                bricks.TryGetValue(key, out cachedBrick);
-            }
-
-            if (cachedBrick != null)
-            {
-                int bit = ((cz & 7) << 6) | ((cy & 7) << 3) | (cx & 7);
-                uint mask = 1u << (bit & 31);
-                if ((cachedBrick.occ[bit >> 5] & mask) != 0u)
+                // 只有跨砖边界的格才查字典（连续格复用同一块砖）
+                ulong key = PackKey3(cx >> 3, cy >> 3, cz >> 3);
+                if (key != cachedKey)
                 {
-                    cachedBrick.occ[bit >> 5] &= ~mask;
-                    removed?.Add(GridToScene(cx, cy, cz));
-                    removedCount++;
+                    cachedKey = key;
+                    bricks.TryGetValue(key, out cachedBrick);
                 }
+
+                if (cachedBrick != null)
+                {
+                    int bit = ((cz & 7) << 6) | ((cy & 7) << 3) | (cx & 7);
+                    uint mask = 1u << (bit & 31);
+                    if ((cachedBrick.occ[bit >> 5] & mask) != 0u)
+                    {
+                        cachedBrick.occ[bit >> 5] &= ~mask;
+                        removed?.Add(GridToScene(cx, cy, cz));
+                        removedCount++;
+                    }
+                }
+            }
+            else if (untilBrush == 0)
+            {
+                removedCount += ClearBoxAround(cx, cy, cz, radius,
+                    minCX, maxCX, minCY, maxCY, minCZ, maxCZ, removed);
+                untilBrush = spacing;
             }
 
             // 沿最小 tMax 的轴前进一步
@@ -470,8 +485,51 @@ public sealed class VoxelWorld
                 cz += sz;
                 tMaxZ += tDeltaZ;
             }
+
+            if (radius > 0 && untilBrush > 0) untilBrush--;
         }
 
+        return removedCount;
+    }
+
+    /// <summary>清以 grid 坐标格为中心、L∞ 半径 radius 的立方体内所有占据体素（clamp 到活跃包围盒）。</summary>
+    int ClearBoxAround(int gx, int gy, int gz, int radius,
+                       int minCX, int maxCX, int minCY, int maxCY, int minCZ, int maxCZ,
+                       List<Vector3Int> removed)
+    {
+        int x0 = Mathf.Max(minCX, gx - radius), x1 = Mathf.Min(maxCX - 1, gx + radius);
+        int y0 = Mathf.Max(minCY, gy - radius), y1 = Mathf.Min(maxCY - 1, gy + radius);
+        int z0 = Mathf.Max(minCZ, gz - radius), z1 = Mathf.Min(maxCZ - 1, gz + radius);
+
+        int removedCount = 0;
+        ulong cachedKey = ulong.MaxValue;
+        Brick cachedBrick = null;
+
+        for (int z = z0; z <= z1; z++)
+        {
+            for (int y = y0; y <= y1; y++)
+            {
+                for (int x = x0; x <= x1; x++)
+                {
+                    ulong key = PackKey3(x >> 3, y >> 3, z >> 3);
+                    if (key != cachedKey)
+                    {
+                        cachedKey = key;
+                        bricks.TryGetValue(key, out cachedBrick);
+                    }
+                    if (cachedBrick == null) continue;
+
+                    int bit = ((z & 7) << 6) | ((y & 7) << 3) | (x & 7);
+                    uint mask = 1u << (bit & 31);
+                    if ((cachedBrick.occ[bit >> 5] & mask) != 0u)
+                    {
+                        cachedBrick.occ[bit >> 5] &= ~mask;
+                        removed?.Add(GridToScene(x, y, z));
+                        removedCount++;
+                    }
+                }
+            }
+        }
         return removedCount;
     }
 

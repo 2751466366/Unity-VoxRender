@@ -20,6 +20,9 @@ public class CameraRender : MonoBehaviour
     [Header("Path Tracing")]
     [Range(1, 16)] public int maxBounceDepth = 4;
 
+    [Tooltip("自发光体素（体素光源）亮度增益：1 = 原始 pow(2,flux)*color，大于 1 更亮；映射到 shader g_Flags.z，NEE 与直视发光同步缩放")]
+    [Range(0f, 20f)] public float voxelLightIntensity = 1f;
+
     [Tooltip("光追渲染时关闭 Unity 自身场景渲染（cullingMask=0 + 关闭相机 Skybox），省掉无用的场景 Pass；" +
              "组件禁用或光追不可用时自动恢复")]
     public bool suppressUnitySceneRender = true;
@@ -51,6 +54,22 @@ public class CameraRender : MonoBehaviour
 
         /// <summary>DLSS 质量档位（对应 NVSDK_NGX_PerfQuality_Value）。</summary>
         public enum DLSSQualityMode { DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance }
+
+    [Header("Bloom (Vulkan Post)")]
+    [Tooltip("在 DLSS 输出（无 DLSS 时在 PT 输出）之后用 Vulkan compute 做 bloom；结果原地写回，不新增 RT")]
+    public bool enableBloom = true;
+
+    [Range(0f, 20f)]
+    [Tooltip("线性 HDR 亮度阈值：超过此亮度的像素才产生 bloom")]
+    public float bloomThreshold = 1.0f;
+
+    [Range(0f, 4f)]
+    [Tooltip("bloom 叠加强度")]
+    public float bloomIntensity = 0.2f;
+
+    [Range(0f, 1f)]
+    [Tooltip("阈值软过渡（0 = 硬切，1 = 最柔）")]
+    public float bloomSoftKnee = 0.5f;
 
     private Camera cam;
 
@@ -684,6 +703,7 @@ public class CameraRender : MonoBehaviour
             normalRoughnessRT = useRR ? normalRoughnessRT : null,
             jitterX = jx,
             jitterY = jy,
+            emissiveScale = voxelLightIntensity,
         };
 
         var cb = new CommandBuffer { name = "VoxRT PathTracing" };
@@ -709,6 +729,15 @@ public class CameraRender : MonoBehaviour
         // RR 的 W2V/V2C 必须不含抖动（抖动由 InJitterOffset 单独传入），与 compute 分支同约定
         if (useDLSS)
             IssueDLSSEvaluate(renderW, renderH, jx, jy, GL.GetGPUProjectionMatrix(plainProj, false), cb);
+
+        // ---- Bloom 后处理：同一 CB 内、DLSS evaluate 之后（无 DLSS 时紧跟 RENDER）----
+        // 目标 = 本帧最终颜色图（DLSS 输出或 PT 输出），原地合成；诊断旁路 present=1 时跳过
+        if (enableBloom && csPresentOverride == 0)
+        {
+            RenderTexture postRT = (useDLSS && dlssOutputRT != null) ? dlssOutputRT : pathTracingRT;
+            if (postRT != null)
+                pathTracer.SubmitPost(cb, postRT, bloomThreshold, bloomIntensity, bloomSoftKnee, true);
+        }
 
         Graphics.ExecuteCommandBuffer(cb);
         cb.Dispose();

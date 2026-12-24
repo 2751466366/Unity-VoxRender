@@ -27,12 +27,17 @@ $dllDst = Join-Path $dir  'VoxVkPlugin.dll'
 # 作为「产物存在性」校验，避免出现“DLL 部署了但 shader 是上一次的”这种静默错配。
 $spvSrc = Join-Path $root 'build\voxel_pathtracing.spv'
 $spvDst = Join-Path $dir  'voxel_pathtracing.spv'
+$postSpvSrc = Join-Path $root 'build\voxel_post.spv'
+$postSpvDst = Join-Path $dir  'voxel_post.spv'
 
 if (-not (Test-Path $dllSrc)) {
     Write-Error "Build output not found: $dllSrc  (run build_plugin.ps1 first)"
 }
 if (-not (Test-Path $spvSrc)) {
     Write-Error "SPIR-V not found: $spvSrc  (run build_shaders.ps1 first)"
+}
+if (-not (Test-Path $postSpvSrc)) {
+    Write-Error "SPIR-V not found: $postSpvSrc  (run build_shaders.ps1 first)"
 }
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
 
@@ -45,11 +50,14 @@ if ($unity) {
 
 Copy-Item $dllSrc $dllDst -Force
 Copy-Item $spvSrc $spvDst -Force
+Copy-Item $postSpvSrc $postSpvDst -Force
 
 $dll = Get-Item $dllDst
 $spv = Get-Item $spvDst
+$postSpv = Get-Item $postSpvDst
 Write-Host "Deployed: $dllDst ($($dll.Length) bytes)" -ForegroundColor Green
 Write-Host "Deployed: $spvDst ($($spv.Length) bytes)" -ForegroundColor Green
+Write-Host "Deployed: $postSpvDst ($($postSpv.Length) bytes)" -ForegroundColor Green
 Write-Host ""
 Write-Host "提示：Assets/Plugins/x86_64 下的 .meta 必须已存在（首次部署时脚本不会生成），" -ForegroundColor Cyan
 Write-Host "      缺 meta 会让 Unity 把 DLL 当成普通资源、不加载为 native plugin。" -ForegroundColor Cyan

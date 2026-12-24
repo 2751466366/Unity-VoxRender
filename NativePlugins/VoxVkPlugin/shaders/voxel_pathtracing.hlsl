@@ -213,7 +213,8 @@ float3 PathTrace(float3 roWorld, float3 rdWorld, inout uint seed, int maxDepth,
         // ---- 自发光材质 ----
         if (abs(mat.type - 3.0f) < 0.5f)
         {
-            radiance += throughput * pow(2.0f, mat.flux) * mat.color;
+            // 自发光亮度增益 g_Flags.z（与 NEE 侧 voxel_common.hlsli 同乘）
+            radiance += throughput * pow(2.0f, mat.flux) * mat.color * g_Flags.z;
             return radiance;
         }
 

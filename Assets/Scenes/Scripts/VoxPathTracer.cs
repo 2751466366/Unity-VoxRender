@@ -85,6 +85,7 @@ public sealed class VoxPathTracer
 
         public float jitterX;      // 渲染像素空间抖动
         public float jitterY;
+        public float emissiveScale; // 自发光体素亮度增益（<=0 按 1.0）
     }
 
     private Phase phase = Phase.Idle;
@@ -106,8 +107,10 @@ public sealed class VoxPathTracer
     private readonly IntPtr[] matrixPtrs     = new IntPtr[RenderSlotCount];
     private readonly IntPtr[] vecPtrs        = new IntPtr[RenderSlotCount];
     private readonly IntPtr[] voxelDeltaPtrs = new IntPtr[2];
+    private readonly IntPtr[] postDescPtrs   = new IntPtr[RenderSlotCount];
     private int renderSlotIdx;
     private int voxelDeltaIdx;
+    private int postDescIdx;
 
     // ---- 托管暂存缓冲（避免每帧 GC）----
     private readonly float[] matrixScratch = new float[MatrixFloats];
@@ -257,6 +260,39 @@ public sealed class VoxPathTracer
     }
 
     /// <summary>
+    /// 往调用方 CommandBuffer 追加 RT_EVENT_POST（Vulkan Bloom）事件。
+    /// 必须在 RENDER / DLSS evaluate **之后** 追加：colorRT 传本帧最终颜色图
+    /// （DLSS 就绪时 dlssOutputRT，否则 pathTracingRT）；结果原地写回，不新增 Unity RT。
+    /// 返回 false 时跳过（未传图或后端已不可用），不打断主流程。
+    /// </summary>
+    public bool SubmitPost(CommandBuffer cb, RenderTexture colorRT,
+                           float threshold, float intensity, float softKnee, bool enabled)
+    {
+        if (cb == null || colorRT == null || phase == Phase.Unavailable) return false;
+        if (phase != Phase.Rendering) return false;
+
+        int slot = 1 - postDescIdx;
+        postDescIdx = slot;
+        if (postDescPtrs[slot] == IntPtr.Zero)
+            postDescPtrs[slot] = Marshal.AllocHGlobal(Marshal.SizeOf<VoxRTInterop.PostDesc>());
+
+        var desc = new VoxRTInterop.PostDesc
+        {
+            colorRT   = colorRT.GetNativeTexturePtr(),
+            width     = colorRT.width,
+            height    = colorRT.height,
+            threshold = threshold,
+            intensity = intensity,
+            softKnee  = softKnee,
+            enabled   = enabled ? 1 : 0,
+            reserved  = 0,
+        };
+        DLSSInterop.WriteStruct(postDescPtrs[slot], ref desc);
+        VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventPost, postDescPtrs[slot]);
+        return true;
+    }
+
+    /// <summary>
     /// 累积一条体素编辑，下一帧 RENDER 前一次性随 RT_EVENT_UPDATE_VOXELS 发出。
     /// scenePos 是**场景空间绝对整数体素坐标**（= VoxelElement.worldPos，与 gridCoord + rootMinInt 等价）。
     /// matIndex &lt; 0 表示删除。
@@ -320,6 +356,7 @@ public sealed class VoxPathTracer
             FreeHGlobal(ref renderDescPtrs[i]);
             FreeHGlobal(ref matrixPtrs[i]);
             FreeHGlobal(ref vecPtrs[i]);
+            FreeHGlobal(ref postDescPtrs[i]);
         }
         for (int i = 0; i < voxelDeltaPtrs.Length; i++)
             FreeHGlobal(ref voxelDeltaPtrs[i]);
@@ -332,6 +369,7 @@ public sealed class VoxPathTracer
         emissiveDirty = false;
         renderSlotIdx = 0;
         voxelDeltaIdx = 0;
+        postDescIdx = 0;
         frameCounter = 0;
         renderFrameCount = 0;
         lastReportedBrickCount = -1;
@@ -881,6 +919,7 @@ public sealed class VoxPathTracer
             frameIndex = Mathf.Max(renderFrameCount, 0),
             reset = (p.reset || renderFrameCount == 0) ? 1 : 0,
             writeGuides = p.guideMask,
+            emissiveScale = (p.emissiveScale > 0f) ? p.emissiveScale : 1f,
         };
         DLSSInterop.WriteStruct(renderDescPtrs[slot], ref desc);
         return renderDescPtrs[slot];

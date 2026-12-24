@@ -76,6 +76,8 @@
     X(vkGetDeviceQueue)                                                 \
     X(vkCmdCopyBufferToImage)                                           \
     X(vkCmdBlitImage)                                                   \
+    X(vkCreateComputePipelines)                                         \
+    X(vkCmdDispatch)                                                    \
     X(vkGetBufferDeviceAddressKHR)
 
 // RT 专用入口（VK_KHR_acceleration_structure / VK_KHR_ray_tracing_pipeline）

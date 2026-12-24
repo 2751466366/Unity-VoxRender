@@ -107,6 +107,7 @@
     <ClCompile Include="src\VoxVkScene.cpp" />
     <ClCompile Include="src\VoxVkPipeline.cpp" />
     <ClCompile Include="src\VoxVkRender.cpp" />
+    <ClCompile Include="src\VoxVkPost.cpp" />
     <ClCompile Include="src\VoxNgx.cpp" />
     <ClCompile Include="..\VoxRTCommon\VoxSceneBricker.cpp" />
   </ItemGroup>

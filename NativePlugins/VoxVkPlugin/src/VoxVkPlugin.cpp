@@ -314,6 +314,12 @@ static void HandleRender(const RTRenderDesc* desc)
     VoxVkRender_Submit(desc);
 }
 
+static void HandlePost(const RTPostDesc* desc)
+{
+    // Bloom 后处理：失败原因由 VoxVkPost_Submit 内部写入插件消息通道
+    VoxVkPost_Submit(desc);
+}
+
 static void HandleReleaseScene()
 {
     if (VoxVk_Device()->ready)
@@ -334,6 +340,7 @@ static void HandleShutdown()
     VoxNgx_Shutdown();
     VoxVkPipeline_Destroy();
     VoxVkScene_Release();
+    VoxVkPost_Shutdown();
     VoxVkRender_Reset();
     VoxVkCtx_Shutdown();
 
@@ -422,6 +429,7 @@ static void UNITY_INTERFACE_API RT_RenderEvent(int eventId, void* data)
     case RT_EVENT_UPDATE_VOXELS: HandleUpdateVoxels(reinterpret_cast<const RTVoxelDelta*>(data)); break;
     case RT_EVENT_UPDATE_EMISSIVE: HandleUpdateEmissive(reinterpret_cast<const RTEmissiveUpdate*>(data)); break;
     case RT_EVENT_RENDER:        HandleRender(reinterpret_cast<const RTRenderDesc*>(data));      break;
+    case RT_EVENT_POST:          HandlePost(reinterpret_cast<const RTPostDesc*>(data));          break;
     case RT_EVENT_RELEASE_SCENE: HandleReleaseScene();                                           break;
     case RT_EVENT_SHUTDOWN:      HandleShutdown();                                               break;
     default:                     VkSetMessage("未知 RT 事件 ID: 0x%08x", eventId);                 break;
@@ -477,6 +485,7 @@ static void ConfigureAllEvents()
     s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_VOXELS, &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_EMISSIVE, &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_RENDER,        &cfg);
+    s_Global.vk->ConfigureEvent(RT_EVENT_POST,          &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_RELEASE_SCENE, &cfg);
 
     s_Global.vk->ConfigureEvent(DLSS_EVENT_CREATE_FEATURE, &cfg);
@@ -509,6 +518,7 @@ static void UNITY_INTERFACE_API OnDeviceEvent(UnityGfxDeviceEventType type)
             VoxNgx_Shutdown();
             VoxVkPipeline_Destroy();
             VoxVkScene_Release();
+            VoxVkPost_Shutdown();
             VoxVkRender_Reset();
             VoxVkCtx_Shutdown();
         }
@@ -569,6 +579,7 @@ void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload()
     VoxNgx_Shutdown();
     VoxVkPipeline_Destroy();
     VoxVkScene_Release();
+    VoxVkPost_Shutdown();
     VoxVkRender_Reset();
     VoxVkCtx_Shutdown();
     VoxVk_RemoveHook();

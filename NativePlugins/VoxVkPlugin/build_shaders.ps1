@@ -19,6 +19,7 @@ $ErrorActionPreference = 'Stop'
 $root      = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # 工程根（Assets 的父目录）
 $shaderDir = Join-Path $PSScriptRoot 'shaders'
 $src       = Join-Path $shaderDir 'voxel_pathtracing.hlsl'
+$postSrc   = Join-Path $shaderDir 'voxel_post.hlsl'
 
 if (-not $env:VULKAN_SDK) {
     $fallback = 'C:\VulkanSDK\1.4.328.1'
@@ -33,6 +34,8 @@ if (-not (Test-Path $spirvVal)) { throw "找不到 spirv-val：$spirvVal" }
 
 $out1 = Join-Path $PSScriptRoot 'build\voxel_pathtracing.spv'
 $out2 = Join-Path $root 'Assets\Plugins\x86_64\voxel_pathtracing.spv'
+$postOut1 = Join-Path $PSScriptRoot 'build\voxel_post.spv'
+$postOut2 = Join-Path $root 'Assets\Plugins\x86_64\voxel_post.spv'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out1) | Out-Null
 
 Write-Host "dxc: $dxc"
@@ -65,3 +68,35 @@ Copy-Item -Force $out1 $out2
 $bytes = (Get-Item $out1).Length
 Write-Host "OK: $out1 ($bytes 字节)"
 Write-Host "OK: $out2"
+
+# -----------------------------------------------------------------------------
+#  voxel_post.hlsl — Bloom 后处理（Compute，单入口 CSMain）
+#  u0..u2 → binding 0..2（-fvk-u-shift 0 0）；参数走 push constant（不走 cbuffer 绑定）
+# -----------------------------------------------------------------------------
+$postArgs = @(
+    '-T', 'cs_6_0',
+    '-E', 'CSMain',
+    '-spirv',
+    '-fspv-target-env=vulkan1.2',
+    '-fvk-u-shift', '0', '0',
+    '-fvk-t-shift', '0', '0',
+    '-fvk-s-shift', '0', '0',
+    '-fvk-b-shift', '0', '0',
+    '-Qstrip_debug',
+    '-I', $shaderDir,
+    '-Fo', $postOut1,
+    $postSrc
+)
+
+& $dxc @postArgs
+if ($LASTEXITCODE -ne 0) { throw "dxc 编译 voxel_post.hlsl 失败，退出码 $LASTEXITCODE" }
+
+& $spirvVal --target-env vulkan1.2 $postOut1
+if ($LASTEXITCODE -ne 0) { throw "spirv-val 校验 voxel_post.spv 失败，退出码 $LASTEXITCODE" }
+
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $postOut2) | Out-Null
+Copy-Item -Force $postOut1 $postOut2
+
+$postBytes = (Get-Item $postOut1).Length
+Write-Host "OK: $postOut1 ($postBytes 字节)"
+Write-Host "OK: $postOut2"

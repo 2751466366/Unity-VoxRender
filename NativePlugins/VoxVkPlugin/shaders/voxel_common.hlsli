@@ -77,7 +77,7 @@ cbuffer FrameCB : register(b0)
     float4   g_Params0;    // x = jitterX, y = jitterY, z = width, w = height
     float4   g_Params1;    // x = maxDepth, y = frameIndex, z = reset, w = writeGuides(仅 bit0: 写 MV/深度)
     float4   g_Params2;    // x = voxelScale, y = chunkCount, z = emissiveCount, w = emissivePower
-    float4   g_Flags;      // x = useRR(1 = 写 RR 引导面且放宽萤火虫阀值), y = 诊断档位(0 正常), zw 保留
+    float4   g_Flags;      // x = useRR(1 = 写 RR 引导面且放宽萤火虫阀值), y = 诊断档位(0 正常), z = 自发光亮度增益(emissiveScale), w 保留
 };
 
 // ============================================================================
@@ -328,7 +328,7 @@ bool SampleEmissiveLight(float3 hitPosGrid, float3 NGrid,
     directLight.radianceOverPdf = float3(0, 0, 0);
     directLight.direction = float3(0, 1, 0);
 
-    float totalPower = g_EmissivePower;
+    float totalPower = g_EmissivePower * g_Flags.z;
     if (g_EmissiveCount <= 0 || totalPower <= 0.0)
         return false;
 
@@ -368,7 +368,8 @@ bool SampleEmissiveLight(float3 hitPosGrid, float3 NGrid,
     //   本插件改为直接按 float 转 int，与数据格式一致。
     int matIdx = (int)(lightData.w + 0.5f);
     VoxelMaterial emMat = ReadMaterial(matIdx);
-    float3 emColor = pow(2.0f, emMat.flux) * emMat.color;
+    // 亮度增益 g_Flags.z：emColor 与 totalPower 必须同乘，否则 pSelect 归一化会抵消
+    float3 emColor = pow(2.0f, emMat.flux) * emMat.color * g_Flags.z;
 
     // 5. 无偏 NEE 估计：贡献 / 选中概率
     float distGrid2 = distWorld * distWorld / max(scale * scale, 1e-12f);

@@ -45,6 +45,8 @@ public static class VoxRTInterop
     public const int EventShutdown     = unchecked((int)0x56540006);
     /// <summary>运行期更新 NEE 自发光光源表（删除发光体素后重建，不改 AS）</summary>
     public const int EventUpdateEmissive = unchecked((int)0x56540007);
+    /// <summary>Vulkan Bloom 后处理（在 DLSS evaluate 之后 / 无 DLSS 时在 RENDER 之后）</summary>
+    public const int EventPost = unchecked((int)0x56540008);
 
     // ---- 插件状态(RT_GetState 返回值)----
     public const int StateNotInitialized = 0;
@@ -139,6 +141,22 @@ public static class VoxRTInterop
         public int    reset;
         /// <summary>引导面位掩码(GuideMotionDepth | GuideRR)，0 = 纯时域累积回退。</summary>
         public int    writeGuides;
+        /// <summary>自发光体素亮度增益（<=0 按 1.0 处理），映射到 shader g_Flags.z。</summary>
+        public float  emissiveScale;
+    }
+
+    /// <summary>RT_EVENT_POST：Bloom 后处理（colorRT 原地读+写，插件内部维护 bloom mip 链）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PostDesc
+    {
+        public IntPtr colorRT;
+        public int    width;
+        public int    height;
+        public float  threshold;
+        public float  intensity;
+        public float  softKnee;
+        public int    enabled;
+        public int    reserved;
     }
 
     /// <summary>能力信息（只读查询）。</summary>

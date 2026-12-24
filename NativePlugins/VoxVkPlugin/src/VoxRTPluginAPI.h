@@ -75,6 +75,7 @@ static const int RT_EVENT_RENDER        = 0x56540004; // data: RTRenderDesc
 static const int RT_EVENT_RELEASE_SCENE = 0x56540005; // data: null
 static const int RT_EVENT_SHUTDOWN      = 0x56540006; // data: null
 static const int RT_EVENT_UPDATE_EMISSIVE = 0x56540007; // data: RTEmissiveUpdate
+static const int RT_EVENT_POST            = 0x56540008; // data: RTPostDesc
 
 // ============================================================================
 //  插件状态(RT_GetState 返回值)
@@ -173,6 +174,23 @@ struct RTRenderDesc
     int          frameIndex;          // 时域累积/随机种子
     int          reset;               // 非 0 = 丢弃累积历史
     int          writeGuides;         // 位掩码: bit0=写 MV/深度, bit1=写 RR 引导面(VOXRT_GUIDE_*)
+    float        emissiveScale;       // 自发光体素亮度增益（<=0 按 1.0 处理），映射到 shader g_Flags.z
+};
+
+// RT_EVENT_POST
+//   Vulkan Bloom 后处理：在 DLSS evaluate（无 DLSS 时在 RENDER）之后、上屏之前执行。
+//   colorRT = 最终颜色图（DLSS 输出或 PT 输出，ARGBFloat），bloom 结果**原地**写回：
+//     每个像素只读写自己那个 texel，不引入额外 Unity RT；bloom mip 链由插件内部自建。
+struct RTPostDesc
+{
+    void* colorRT;      // VkImage: 最终颜色图（输入 + 原地输出，RGBA32F）
+    int   width;        // 输出分辨率
+    int   height;
+    float threshold;    // 线性 HDR 亮度阈值
+    float intensity;    // bloom 合成强度
+    float softKnee;     // 阈值软过渡(0..1)
+    int   enabled;      // 0 = 跳过
+    int   reserved;
 };
 
 // ============================================================================
