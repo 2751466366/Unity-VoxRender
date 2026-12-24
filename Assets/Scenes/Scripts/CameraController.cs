@@ -107,7 +107,10 @@ public class CameraController : MonoBehaviour
     private int _voxelColliderBrickCount;
     private int _voxelColliderBoxCount;
     private float _lastLiftLogTime = -10f;
-    private float _nextRecoverTime;
+    private float _lastStepLogTime = -10f;
+    private int _stepLogSuppressed;
+    private Vector3 _lastSafeBodyPos;    // 上一次确认未嵌入体素的物理体位置（脚底）
+    private bool _hasSafeBodyPos;
     private VoxelWorld _autoSpawnWorld;   // 已做过自动落点的 VoxelWorld（场景重建后重新执行）
     private bool _isQuitting;
     private readonly List<BoxData> _boxScratch = new List<BoxData>(8);
@@ -256,11 +259,6 @@ public class CameraController : MonoBehaviour
 
         // 碰撞体流式刷新放到 FixedUpdate（每个物理步）：低帧率/卡顿时也不会出现“一帧下坠太远掉出碰撞体覆盖”
         RefreshVoxelColliders(force: false);
-        if (enableVoxelColliders && Time.unscaledTime >= _nextRecoverTime)
-        {
-            VoxelWorld w = VoxelWorld.Active;
-            if (w != null) PlaceBodyClearOfVoxels(w); // 若已嵌进体素（异常穿透）则抬出恢复
-        }
 
         float speed = moveSpeed;
         if (Input.GetKey(KeyCode.LeftShift))
@@ -274,6 +272,20 @@ public class CameraController : MonoBehaviour
         if (Input.GetKey(KeyCode.S)) moveDir -= forward;
         if (Input.GetKey(KeyCode.D)) moveDir += right;
         if (Input.GetKey(KeyCode.A)) moveDir -= right;
+
+        // 嵌入检测/恢复放在拿到输入方向之后：嵌入时先尝试沿移动方向跨台阶（楼梯/体素斜坡），
+        // 跨不上去（高墙/天花板/非重力飞行）才回退到上一安全位置
+        if (enableVoxelColliders)
+        {
+            VoxelWorld w = VoxelWorld.Active;
+            if (w != null)
+            {
+                Vector3 hDir = moveDir;
+                hDir.y = 0f;
+                if (hDir.sqrMagnitude > 1e-6f) hDir.Normalize();
+                PlaceBodyClearOfVoxels(w, enableGravity ? hDir : Vector3.zero);
+            }
+        }
 
         float dv = moveAcceleration * Time.fixedDeltaTime;
 
@@ -708,7 +720,9 @@ public class CameraController : MonoBehaviour
 
     private void BuildVoxelColliders(VoxelWorld world, Vector3 camWorld)
     {
+        bool worldChanged = !ReferenceEquals(world, _voxelColliderWorld);
         DestroyVoxelColliders();
+        if (worldChanged) _hasSafeBodyPos = false;
         _voxelColliderWorld = world;
         _voxelColliderCenter = camWorld;
         _voxelColliderBuilt = true;
@@ -754,8 +768,8 @@ public class CameraController : MonoBehaviour
         _voxelColliderBrickCount = brickCount;
         _voxelColliderBoxCount = boxCount;
 
-        // 每次重建后都校验：若物理体当前嵌在体素里（出生离地不足 / 异常穿透），立即上抬到安全位置
-        PlaceBodyClearOfVoxels(world);
+        // 每次重建后都校验：若物理体当前嵌在体素里（出生离地不足 / 异常穿透），立即恢复
+        PlaceBodyClearOfVoxels(world, Vector3.zero);
 
         Debug.Log($"[CameraController] 体素碰撞体流式生成：砖={brickCount}，盒={boxCount}，" +
                   $"半径={radiusGrid}格，中心=({cg.x:0.#},{cg.y:0.#},{cg.z:0.#})");
@@ -838,86 +852,176 @@ public class CameraController : MonoBehaviour
         }
     }
 
-    /// <summary>重力行走跨步：前方当前高度被体素挡住时，尝试抬升 ≤ maxStepHeight 的整数体素层，直到前后都无重叠。</summary>
-    private void TryStepUp(VoxelWorld world, Vector3 dir)
+    /// <summary>重力行走跨步：前方当前高度被体素挡住时，尝试抬升 ≤ maxStepHeight 的整数体素层，直到前后都无重叠。返回是否发生了跨步。</summary>
+    private bool TryStepUp(VoxelWorld world, Vector3 dir)
     {
-        if (_body == null || _rb == null) return;
+        if (_body == null || _rb == null) return false;
 
         float scale = Mathf.Max(1e-4f, world.VoxelScale);
         float vy = _rb.velocity.y;
-        if (vy > 2f * scale || vy < -2f * scale) return; // 只在站立/低速时跨步，避免下落或上升中误触
 
         float r = Mathf.Max(0.05f, colliderRadius);
         float h = CapsuleHeight();
         float rProbe = Mathf.Max(0.05f, r - 0.1f);
-        // 探针胶囊底面抬高 clearance：忽略贴地微小穿透，否则平地上每帧都会误判“前方有障碍”而反复抬升（镜头抖动）
+        // 探针胶囊上下也内缩 clearance：忽略贴地/贴顶的微小接触穿透，只在真正嵌入时触发跨步
         float clearance = Mathf.Max(0.25f, 0.3f * scale);
-        float probeH = Mathf.Max(rProbe * 2f, h - clearance);
+        float probeH = Mathf.Max(rProbe * 2f, h - 2f * clearance);
 
         Vector3 feet = _rb.position;
         Vector3 raisedFeet = feet + Vector3.up * clearance;
-        float probeDist = Mathf.Max(0.2f, r * 0.75f);
+        float probeDist = Mathf.Max(0.2f, r * 0.5f);
+        bool aheadBlocked = CapsuleOverlapsVoxels(world, raisedFeet + dir * probeDist, rProbe, probeH);
 
-        // 前方当前高度（扣除贴地容差）若无重叠，不需要跨步
-        if (!CapsuleOverlapsVoxels(world, raisedFeet + dir * probeDist, rProbe, probeH)) return;
+        // 上升中（跳/起飞）不跨步；下坡/跨步后自然下坠时（速度可能在 -3~-35）仍允许跨步，
+        // 否则体素斜坡上每次跨完一步重力下坠后就被 vy 阈值拦住，导致“有的位置很难爬上去”
+        float upLimit = 2f * scale;
+        float downLimit = Mathf.Sqrt(2f * Mathf.Max(1f, gravityAcceleration) * Mathf.Max(0.5f, maxStepHeight)) + 5f;
+        if (vy > upLimit || vy < -downLimit)
+        {
+            if (aheadBlocked)
+                LogStepThrottled($"不跨步（vy 超限）：vy={vy:0.##}，允许范围=[-{downLimit:0.##},{upLimit:0.##}]，feet={FmtVec(feet)}，dir={FmtVec(dir)}");
+            return false;
+        }
+
+        if (!aheadBlocked) return false;
 
         int maxSteps = Mathf.Max(1, Mathf.FloorToInt((maxStepHeight + 0.001f) / scale));
+        // 目标高度吸附到体素格顶面（整数格边界）+ 微小抬升：
+        // 脚底因物理接触误差常在格顶下方一点点（如 111.95 而非 112），直接用 feet + k*scale 会落在下一级台阶顶面下方，
+        // 胶囊底部被台阶边缘挡住 → 反复摔回、需要反复尝试才能上去
+        float baseGridY = Mathf.Round(world.WorldToGrid(feet).y);
+        string trace = "";
         for (int k = 1; k <= maxSteps; k++)
         {
-            Vector3 lifted = feet + Vector3.up * (k * scale);
+            Vector3 lifted = feet;
+            lifted.y = world.GridToWorld(new Vector3(0f, baseGridY + k, 0f)).y + 0.12f * scale; // 精确落在第 k 层格顶上方（留出下一步重力下坠量，避免还被台阶边沿挡住）
             Vector3 liftedRaised = lifted + Vector3.up * clearance;
-            if (CapsuleOverlapsVoxels(world, liftedRaised, rProbe, probeH)) continue;                  // 原位上方放不下
-            if (CapsuleOverlapsVoxels(world, liftedRaised + dir * probeDist, rProbe, probeH)) continue; // 前方仍堵
+            bool posBlocked = CapsuleOverlapsVoxels(world, liftedRaised, rProbe, probeH);
+            bool fwdBlocked = !posBlocked && CapsuleOverlapsVoxels(world, liftedRaised + dir * probeDist, rProbe, probeH);
+            if (k <= 6) trace += $" k{k}:{(posBlocked ? "原位挡" : (fwdBlocked ? "前方挡" : "通过"))}";
+            if (posBlocked || fwdBlocked) continue;
 
             _rb.position = lifted;
             _body.transform.position = lifted;
             Physics.SyncTransforms();
+            _lastSafeBodyPos = lifted;
+            _hasSafeBodyPos = true;
             Vector3 v = _rb.velocity;
-            if (v.y < 0f) { v.y = 0f; _rb.velocity = v; }
-            break;
+            // 撞台阶时水平速度已被物理接触归零；跨步后重新给足沿 dir 的水平速度，
+            // 否则重力在速度重建前就把人拉回台阶下面，表现为“反复尝试才能上去”
+            float wishSpeed = moveSpeed * (Input.GetKey(KeyCode.LeftShift) ? sprintMultiplier : 1f);
+            float along = v.x * dir.x + v.z * dir.z;
+            if (along < wishSpeed)
+            {
+                float add = wishSpeed - along;
+                v.x += dir.x * add;
+                v.z += dir.z * add;
+            }
+            if (v.y < 0f) v.y = 0f;
+            _rb.velocity = v;
+            LogStepThrottled($"跨步成功：+{k * scale:0.##}（k={k}/{maxSteps}），feetY {feet.y:0.##}→{lifted.y:0.##}（格顶吸附+推速{wishSpeed:0.#}），" +
+                             $"feet={FmtVec(feet)}，dir={FmtVec(dir)}，vy={vy:0.##}");
+            return true;
         }
+
+        LogStepThrottled($"跨步失败：maxSteps={maxSteps}（maxStepHeight={maxStepHeight}，voxelScale={scale:0.###}），" +
+                         $"feet={FmtVec(feet)}，dir={FmtVec(dir)}，vy={vy:0.##}，" +
+                         $"探针(r={rProbe:0.##},h={probeH:0.##},footClear={clearance:0.##},dist={probeDist:0.##})，结果:{trace}");
+        return false;
     }
 
-    /// <summary>物理体脚底若嵌进占据体素，则逐步上抬直到脱出（带贴地容差，不会因微小接触穿透误抬）。</summary>
-    private void PlaceBodyClearOfVoxels(VoxelWorld world)
+    private void LogStepThrottled(string msg)
+    {
+        float now = Time.unscaledTime;
+        if (now - _lastStepLogTime < 0.5f)
+        {
+            _stepLogSuppressed++;
+            return;
+        }
+        string suffix = _stepLogSuppressed > 0 ? $"（同类日志抑制 {_stepLogSuppressed} 次）" : "";
+        _stepLogSuppressed = 0;
+        _lastStepLogTime = now;
+        Debug.Log("[CameraController][Step] " + msg + suffix);
+    }
+
+    private static string FmtVec(Vector3 v) => $"({v.x:0.##},{v.y:0.##},{v.z:0.##})";
+
+    /// <summary>
+    /// 嵌入检测与恢复：
+    ///   · 正常时记录当前物理体位置为安全位置；
+    ///   · 真嵌入体素时优先回退到上一次安全位置（沿移动反方向退出），不再无条件向上抬——
+    ///     否则贴墙/顶天花板时的微小穿透会被误判并直接把相机顶穿天花板/抬到高处；
+    ///   · 仅当没有历史安全位置（出生/重建/世界变化）时才向上搜索脱困。
+    /// </summary>
+    private void PlaceBodyClearOfVoxels(VoxelWorld world, Vector3 stepDir)
     {
         if (_rb == null || _body == null) return;
 
         float radius = Mathf.Max(0.05f, colliderRadius);
         float height = CapsuleHeight();
         float scale = Mathf.Max(1e-4f, world.VoxelScale);
-        // 容差探针：忽略贴地/贴墙的微小穿透，只有真正嵌进体素才抬升
+        // 容差探针：上下各内缩 clearance、侧向内缩 0.1，忽略贴地/贴顶/贴墙的微小接触穿透
         float clearance = Mathf.Max(0.25f, 0.3f * scale);
         float rProbe = Mathf.Max(0.05f, radius - 0.1f);
-        float probeH = Mathf.Max(rProbe * 2f, height - clearance);
+        float probeH = Mathf.Max(rProbe * 2f, height - 2f * clearance);
 
         Vector3 pos = _rb.position;
+        if (!CapsuleOverlapsVoxels(world, pos + Vector3.up * clearance, rProbe, probeH))
+        {
+            _lastSafeBodyPos = pos;
+            _hasSafeBodyPos = true;
+            return;
+        }
+
+        // 真嵌入：先尝试沿当前移动方向跨台阶（楼梯/体素斜坡），跨不上去再回退安全位置
+        if (enableGravity && maxStepHeight > 0f && stepDir.sqrMagnitude > 1e-6f &&
+            TryStepUp(world, stepDir.normalized))
+            return;
+
+        // 仍无法跨过去（高墙/天花板/非重力飞行）：回退到上一安全位置（沿移动反方向退出）
+        if (_hasSafeBodyPos &&
+            !CapsuleOverlapsVoxels(world, _lastSafeBodyPos + Vector3.up * clearance, rProbe, probeH))
+        {
+            _rb.position = _lastSafeBodyPos;
+            _body.transform.position = _lastSafeBodyPos;
+            _rb.velocity = Vector3.zero;
+            Physics.SyncTransforms();
+            if (Time.unscaledTime - _lastLiftLogTime > 1f)
+            {
+                _lastLiftLogTime = Time.unscaledTime;
+                float eyeY = _lastSafeBodyPos.y + Mathf.Max(0f, eyeHeight);
+                Debug.Log($"[CameraController] 物理体嵌入且无法跨步，已回退到上一安全位置：" +
+                          $"feet={FmtVec(pos)} -> {FmtVec(_lastSafeBodyPos)}，stepDir={FmtVec(stepDir)}，" +
+                          $"gravity={enableGravity}，eyeY={eyeY:0.##}");
+            }
+            return;
+        }
+
+        // 无安全位置（出生/重建）：才做向上搜索脱困（上限 256 步，不会单帧卡死也不算改向）
         float step = Mathf.Max(0.25f, 0.5f * scale);
         int steps = 0;
-        // 上限收紧到 256 步（128 格）：万一物理体深嵌在大体量实心结构里也不会单帧卡死
-        while (steps < 256 && CapsuleOverlapsVoxels(world, pos + Vector3.up * clearance, rProbe, probeH))
+        Vector3 p = pos;
+        while (steps < 256 && CapsuleOverlapsVoxels(world, p + Vector3.up * clearance, rProbe, probeH))
         {
-            pos += Vector3.up * step;
+            p += Vector3.up * step;
             steps++;
         }
-        if (steps == 0) return;
+        if (steps == 0 || CapsuleOverlapsVoxels(world, p + Vector3.up * clearance, rProbe, probeH)) return;
 
-        _nextRecoverTime = Time.unscaledTime + 0.2f; // 发生抬升后短暂冷却，避免卡死场景下每物理帧重算
-
-        pos += Vector3.up * (clearance + 0.01f);
-        _rb.position = pos;
-        _body.transform.position = pos;
-        // 清掉向下速度：否则抬出后仍保持坠落速度，下一物理步立刻又砸回体素，形成“反复上抬 + 抖动 + 刷日志”
-        Vector3 v = _rb.velocity;
-        if (v.y < 0f) { v.y = 0f; _rb.velocity = v; }
+        p += Vector3.up * (clearance + 0.01f);
+        _rb.position = p;
+        _body.transform.position = p;
+        _rb.velocity = Vector3.zero;
         Physics.SyncTransforms();
+        _lastSafeBodyPos = p;
+        _hasSafeBodyPos = true;
 
-        // 日志限流（1 秒一次），避免异常时每物理帧刷屏
+        // 日志限流（1 秒一次）
         if (Time.unscaledTime - _lastLiftLogTime > 1f)
         {
             _lastLiftLogTime = Time.unscaledTime;
-            Debug.Log($"[CameraController] 物理体嵌在体素中，已上移 {steps * step + clearance:0.#} 到安全位置" +
-                      $"（eyeY={pos.y + Mathf.Max(0f, eyeHeight):0.##}，周围碰撞体砖={_voxelColliderBrickCount}盒={_voxelColliderBoxCount}" +
+            Debug.Log($"[CameraController] 物理体初始嵌在体素中，已上移 {steps * step + clearance:0.#} 到安全位置" +
+                      $"（eyeY={p.y + Mathf.Max(0f, eyeHeight):0.##}，周围碰撞体砖={_voxelColliderBrickCount}盒={_voxelColliderBoxCount}" +
                       $"，碰撞体中心=({_voxelColliderCenter.x:0.#},{_voxelColliderCenter.y:0.#},{_voxelColliderCenter.z:0.#})）");
         }
     }
