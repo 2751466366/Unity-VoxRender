@@ -47,6 +47,16 @@ public static class VoxRTInterop
     public const int EventUpdateEmissive = unchecked((int)0x56540007);
     /// <summary>Vulkan Bloom 后处理（在 DLSS evaluate 之后 / 无 DLSS 时在 RENDER 之后）</summary>
     public const int EventPost = unchecked((int)0x56540008);
+    /// <summary>失稳岛脱离：清静态砖岛位 + 岛砖副本进动态区 + 建岛 BLAS + TLAS UPDATE（同步）</summary>
+    public const int EventDetachIsland = unchecked((int)0x56540009);
+    /// <summary>更新动态岛实例位姿（instances transform + chunkTable 行 + TLAS UPDATE）</summary>
+    public const int EventUpdateDynamic = unchecked((int)0x5654000A);
+
+    // ---- 动态岛容量（必须与 VoxRTPluginAPI.h 的 VOXRT_DYN_* 一致）----
+    /// <summary>动态砖区容量（岛砖副本追加；= VOXRT_DYN_BRICK_CAP）</summary>
+    public const int DynBrickCapacity = 262144;
+    /// <summary>动态实例槽数（1 岛 = 1 槽，落定冻结后不回收；= VOXRT_DYN_INST_CAP）</summary>
+    public const int DynInstCapacity = 2048;
 
     // ---- 插件状态(RT_GetState 返回值)----
     public const int StateNotInitialized = 0;
@@ -111,6 +121,38 @@ public static class VoxRTInterop
         public int    count;
         public float  totalPower;
     }
+
+    /// <summary>
+    /// RT_EVENT_DETACH_ISLAND：bricks 指向的手工布局数组为
+    /// RTDetachBrick[76B] = int32 bx,by,bz + uint32 islandOcc[16]（见 VoxRTPluginAPI.h）。
+    /// outStatus：插件写 1=成功 / 0=失败。事件同步返回。
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DetachIslandDesc
+    {
+        public int    instanceSlot;
+        public int    brickCount;
+        public IntPtr bricks;
+        public IntPtr outStatus;
+    }
+
+    /// <summary>RTDetachBrick 的字节步长（3×int32 + 16×uint32）。</summary>
+    public const int DetachBrickBytes = 3 * 4 + 16 * 4; // 76
+
+    /// <summary>
+    /// RT_EVENT_UPDATE_DYNAMIC：items 指向手工布局数组
+    /// RTDynamicTransform[56B] = int32 slot, int32 active, float row0[4], row1[4], row2[4]（见 VoxRTPluginAPI.h）。
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SetDynamicDesc
+    {
+        public IntPtr items;
+        public int    count;
+        public int    reserved;
+    }
+
+    /// <summary>RTDynamicTransform 的字节步长（2×int32 + 12×float）。</summary>
+    public const int DynamicTransformBytes = 2 * 4 + 12 * 4; // 56
 
     /// <summary>RT_EVENT_RENDER：矩阵指针必须指向持久 16-float 块（列主序）。</summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -179,6 +221,11 @@ public static class VoxRTInterop
         public int   perCellBrickCount;
         public long  blasBytes;
         public long  tlasBytes;
+        // ---- 动态岛（DETACH_ISLAND / UPDATE_DYNAMIC）----
+        public int   dynamicInstanceCapacity;
+        public int   dynamicInstanceUsed;
+        public int   dynamicBrickCapacity;
+        public int   dynamicBrickUsed;
     }
 
     // ========================================================================

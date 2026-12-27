@@ -519,11 +519,12 @@ public class CameraRender : MonoBehaviour
     /// <summary>
     /// 重置时域累积与 DLSS 历史（体素删除等场景变化后调用，消除残影）。
     /// 时域回退路径：帧计数归零重新累积；DLSS 路径：下一帧 evaluate 带 reset 丢历史。
+    /// resetDlss=false 时只重置非 DLSS 累积路径（不丢 DLSS 历史，避免整体闪烁）。
     /// </summary>
-    public void ResetAccumulation()
+    public void ResetAccumulation(bool resetDlss = true)
     {
         pathTracingFrameCount = 0;
-        dlssNeedsReset = true;
+        if (resetDlss) dlssNeedsReset = true;
         sunCacheAge = SunCacheFrames;   // 下一次取光照参数时强制重查（光照可能已变化）
     }
 

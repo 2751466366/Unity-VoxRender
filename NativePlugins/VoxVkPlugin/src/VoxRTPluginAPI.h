@@ -76,6 +76,12 @@ static const int RT_EVENT_RELEASE_SCENE = 0x56540005; // data: null
 static const int RT_EVENT_SHUTDOWN      = 0x56540006; // data: null
 static const int RT_EVENT_UPDATE_EMISSIVE = 0x56540007; // data: RTEmissiveUpdate
 static const int RT_EVENT_POST            = 0x56540008; // data: RTPostDesc
+static const int RT_EVENT_DETACH_ISLAND    = 0x56540009; // data: RTDetachIslandDesc
+static const int RT_EVENT_UPDATE_DYNAMIC   = 0x5654000A; // data: RTSetDynamicDesc
+
+// 动态岛容量（与 C# VoxRTInterop.DynBrickCapacity / DynInstCapacity 保持一致）
+static const int VOXRT_DYN_BRICK_CAP = 262144; // 动态区砖数（岛砖副本追加）
+static const int VOXRT_DYN_INST_CAP  = 2048;   // 动态实例槽数（1 岛 = 1 槽；落定冻结不回收）
 
 // ============================================================================
 //  插件状态(RT_GetState 返回值)
@@ -143,6 +149,42 @@ struct RTEmissiveUpdate
     const void* alias;       // float2[]: x=prob, y=alias
     int32_t     count;       // 新光源数（0 = 无自发光，shader 直接不采样 NEE）
     float       totalPower;  // sum(pow(2,flux) * lum(color))
+};
+
+// RT_EVENT_DETACH_ISLAND
+//   失稳岛脱离：把 islandOcc 从静态砖清掉、岛砖副本追加动态区、建岛 BLAS、
+//   写入动态实例槽并 TLAS UPDATE。校验失败时整体不改（outStatus=0）。
+//   事件同步返回（插件自有命令提交 + 等围栏）。
+struct RTDetachBrick
+{
+    int32_t  bx, by, bz;      // grid 空间砖坐标（= (scenePos - rootMin) >> 3）
+    uint32_t islandOcc[16];   // 岛在该砖内的占据位（必须是静态砖 occ 的子集）
+}; // 76B
+
+struct RTDetachIslandDesc
+{
+    int32_t  instanceSlot;    // 0..VOXRT_DYN_INST_CAP-1，未占用
+    int32_t  brickCount;
+    const RTDetachBrick* bricks;
+    int32_t* outStatus;       // 可选 host 指针：插件写 1=成功 / 0=失败
+};
+
+// RT_EVENT_UPDATE_DYNAMIC
+//   更新动态实例槽位姿：instances 槽的 transform + chunkTable 行变换（法线旋转用）+ TLAS UPDATE。
+struct RTDynamicTransform
+{
+    int32_t slot;
+    int32_t active;     // 0 = 隐藏（instance mask 置 0），1 = 可见
+    float   row0[4];    // grid 空间 3×4 行主序：p' = R·p + t
+    float   row1[4];
+    float   row2[4];
+};
+
+struct RTSetDynamicDesc
+{
+    const RTDynamicTransform* items;
+    int32_t count;
+    int32_t reserved;
 };
 
 // RT_EVENT_RENDER
@@ -215,6 +257,11 @@ struct RTStats
     int           perCellBrickCount; // 非单材质砖数
     long long     blasBytes;         // BLAS 结果总字节(实测 PrebuildInfo)
     long long     tlasBytes;         // TLAS 结果字节(实测 PrebuildInfo)
+    // ---- 动态岛（DETACH_ISLAND / UPDATE_DYNAMIC）----
+    int           dynamicInstanceCapacity;
+    int           dynamicInstanceUsed;
+    int           dynamicBrickCapacity;
+    int           dynamicBrickUsed;
 };
 
 // ============================================================================

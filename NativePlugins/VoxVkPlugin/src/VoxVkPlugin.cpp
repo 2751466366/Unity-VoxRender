@@ -308,6 +308,65 @@ static void HandleUpdateEmissive(const RTEmissiveUpdate* upd)
     s_Global.emissivePower = (upd->count > 0) ? (double)upd->totalPower : 0.0;
 }
 
+static void HandleDetachIsland(const RTDetachIslandDesc* desc)
+{
+    if (!desc) return;
+    // outStatus 终态只写一次：C# 侧初始化为 -1 哨兵；处理中途不得提前写 0
+    // （主线程轮询若在处理中途读到 0 会误判失败并释放槽位，导致插件/宿主机槽位状态失步）
+    int status = 0;
+
+    if (s_Global.state.load(std::memory_order_acquire) == RT_STATE_READY)
+    {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        if (AcquireCommandBuffer(&cmd, "DETACH_ISLAND"))
+        {
+            if (!VoxVkScene_DetachIsland(desc, cmd))
+            {
+                VoxVkCmd_AbortOwn();
+            }
+            else if (!VoxVkCmd_EndAndSubmitOwn())
+            {
+                // CPU 镜像已提交（槽位/砖已改）：保持成功语义，避免 C# 回滚后槽位失步；仅告警
+                VkSetMessage("DETACH_ISLAND：提交失败（%s）", VoxVkCmd_LastFail());
+                status = 1;
+            }
+            else if (!VoxVkCmd_WaitOwn())
+            {
+                VkSetMessage("DETACH_ISLAND：等 GPU 完成失败（%s）", VoxVkCmd_LastFail());
+                status = 1;
+            }
+            else
+            {
+                status = 1;
+            }
+        }
+    }
+
+    if (desc->outStatus) *desc->outStatus = status;
+}
+
+static void HandleUpdateDynamic(const RTSetDynamicDesc* desc)
+{
+    if (s_Global.state.load(std::memory_order_acquire) != RT_STATE_READY) return;
+    if (!desc || !desc->items || desc->count <= 0) return;
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (!AcquireCommandBuffer(&cmd, "UPDATE_DYNAMIC")) return;
+
+    if (!VoxVkScene_UpdateDynamic(desc, cmd))
+    {
+        VoxVkCmd_AbortOwn();
+        return;
+    }
+    if (!VoxVkCmd_EndAndSubmitOwn())
+    {
+        VkSetMessage("UPDATE_DYNAMIC：提交失败（%s）", VoxVkCmd_LastFail());
+        return;
+    }
+    if (!VoxVkCmd_WaitOwn())
+        VkSetMessage("UPDATE_DYNAMIC：等 GPU 完成失败（%s）", VoxVkCmd_LastFail());
+}
+
 static void HandleRender(const RTRenderDesc* desc)
 {
     if (s_Global.state.load(std::memory_order_acquire) != RT_STATE_READY) return;
@@ -428,6 +487,8 @@ static void UNITY_INTERFACE_API RT_RenderEvent(int eventId, void* data)
     case RT_EVENT_BUILD_SCENE:   HandleBuildScene(reinterpret_cast<const RTSceneDesc*>(data));   break;
     case RT_EVENT_UPDATE_VOXELS: HandleUpdateVoxels(reinterpret_cast<const RTVoxelDelta*>(data)); break;
     case RT_EVENT_UPDATE_EMISSIVE: HandleUpdateEmissive(reinterpret_cast<const RTEmissiveUpdate*>(data)); break;
+    case RT_EVENT_DETACH_ISLAND:  HandleDetachIsland(reinterpret_cast<const RTDetachIslandDesc*>(data));   break;
+    case RT_EVENT_UPDATE_DYNAMIC: HandleUpdateDynamic(reinterpret_cast<const RTSetDynamicDesc*>(data));  break;
     case RT_EVENT_RENDER:        HandleRender(reinterpret_cast<const RTRenderDesc*>(data));      break;
     case RT_EVENT_POST:          HandlePost(reinterpret_cast<const RTPostDesc*>(data));          break;
     case RT_EVENT_RELEASE_SCENE: HandleReleaseScene();                                           break;
@@ -484,6 +545,8 @@ static void ConfigureAllEvents()
     s_Global.vk->ConfigureEvent(RT_EVENT_BUILD_SCENE,   &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_VOXELS, &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_EMISSIVE, &cfg);
+    s_Global.vk->ConfigureEvent(RT_EVENT_DETACH_ISLAND,  &cfg);
+    s_Global.vk->ConfigureEvent(RT_EVENT_UPDATE_DYNAMIC, &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_RENDER,        &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_POST,          &cfg);
     s_Global.vk->ConfigureEvent(RT_EVENT_RELEASE_SCENE, &cfg);

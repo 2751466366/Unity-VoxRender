@@ -9,7 +9,8 @@ using UnityEngine;
 /// 同步链路：
 ///   - GPU：VoxPathTracer.NotifyVoxelRemoved（RT_EVENT_UPDATE_VOXELS 只改砖 occ 位；AS 不动）
 ///   - 自发光：NotifyVoxelRemoved 命中发光体素时 VoxPathTracer 自动重建 NEE 光源表（UPDATE_EMISSIVE）
-///   - 碰撞体：CameraController.NotifyVoxelsChanged 只重建脏砖的 BoxCollider
+///   - 碰撞体：被删体素所在的脏砖由 VoxelIslandManager 分帧（预算）交给 CameraController 重建 BoxCollider
+///   - 失稳岛：VoxelIslandManager.OnVoxelsRemoved（入队 → 分帧连通性分析 → 动态岛脱离 + PhysX 自由落体）
 ///   - 时域：可选 CameraRender.ResetAccumulation（纯累积回退路径消残影；DLSS 不需要）
 ///
 /// 约定：右键按住（CameraController 转向中）时忽略左键；光标锁定时（准星）起终点取屏幕中心。
@@ -43,6 +44,7 @@ public class VoxelLineCutter : MonoBehaviour
     private Camera _cam;
     private CameraRender _cameraRender;
     private CameraController _cameraController;
+    private VoxelIslandManager _islandManager;
 
     private bool _dragging;
     private Vector2 _startScreen;
@@ -56,6 +58,9 @@ public class VoxelLineCutter : MonoBehaviour
         _cam = GetComponent<Camera>();
         _cameraRender = GetComponent<CameraRender>();
         _cameraController = GetComponent<CameraController>();
+        // 失稳岛管理器：场景里没挂就自动补（与相机同物体）
+        _islandManager = GetComponent<VoxelIslandManager>();
+        if (_islandManager == null) _islandManager = gameObject.AddComponent<VoxelIslandManager>();
     }
 
     private void OnDisable()
@@ -145,7 +150,18 @@ public class VoxelLineCutter : MonoBehaviour
                 tracer.NotifyVoxelRemoved(_removed[i], -1);
         }
 
-        if (_cameraController != null)
+        // 切割平面法线：屏空间切割线段（a→b）的采样射线扫过的平面穿过相机，
+        // 法线 = cross(两端射线方向) → 垂直于切割线且位于视平面内（给岛做推离方向）
+        Ray rayA = _cam.ScreenPointToRay(new Vector3(a.x, a.y, 0f));
+        Ray rayB = _cam.ScreenPointToRay(new Vector3(b.x, b.y, 0f));
+        Vector3 cutNormal = Vector3.Cross(rayA.direction, rayB.direction);
+        if (cutNormal.sqrMagnitude < 1e-10f) cutNormal = Vector3.zero; else cutNormal.Normalize();
+
+        // 失稳岛管理器（Awake 自动补挂）：负责把被删体素的脏砖交给相机流式碰撞体分帧刷新，
+        // 并将失稳岛分析/脱离/下落全部走分帧预算，避免大切割单帧卡顿
+        if (_islandManager != null)
+            _islandManager.OnVoxelsRemoved(_removed, rayA.origin, cutNormal);
+        else if (_cameraController != null)
             _cameraController.NotifyVoxelsChanged(_removed);
 
         if (resetAccumulation && _cameraRender != null)

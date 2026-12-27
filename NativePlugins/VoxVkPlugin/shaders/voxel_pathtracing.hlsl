@@ -47,14 +47,25 @@ float3 FaceNormal(uint face)
 }
 
 // ============================================================================
+//  实例变换 → 法线旋转（grid 空间；仅旋转+平移无缩放，row* 的 xyz 为正交基）
+//    动态岛槽的 row* 是当前岛在 grid 空间的 3×4 变换；静态 chunk 为 identity。
+// ============================================================================
+float3 InstanceRotateNormal(uint instanceId, float3 nLocal)
+{
+    InstanceEntry e = g_ChunkTable[instanceId];
+    return float3(dot(e.row0.xyz, nLocal), dot(e.row1.xyz, nLocal), dot(e.row2.xyz, nLocal));
+}
+
+// ============================================================================
 //  主射线：grid 空间求交（替代 TraverseSVO_Stack）
 //  返回材质索引；未命中返回 -1
 // ============================================================================
 int TraceSceneGrid(float3 roGrid, float3 rdGrid, float tMin, float tMax,
-                   out float hitT, out uint hitFace)
+                   out float hitT, out uint hitFace, out uint hitInstance)
 {
     hitT = -1.0f;
     hitFace = 0u;
+    hitInstance = 0u;
 
     // 防御：NaN/Inf 的 origin/direction 会让硬件 BVH 遍历进入未定义状态，
     // 直接触发 DEVICE_HUNG（设备被移除、整个编辑器进程崩溃，且没有 C# 异常可捕）。
@@ -69,15 +80,16 @@ int TraceSceneGrid(float3 roGrid, float3 rdGrid, float tMin, float tMax,
     ray.TMax      = tMax;
 
     VoxelPayload payload;
-    payload.t        = -1.0f;
-    payload.matIndex = 0xFFFFFFFFu;
-    payload.face     = 0u;
-    payload._pad     = 0u;
+    payload.t          = -1.0f;
+    payload.matIndex   = 0xFFFFFFFFu;
+    payload.face       = 0u;
+    payload.instanceId = 0u;
 
     TraceRay(g_TLAS, RAY_FLAG_NONE, 0xFFu, 0u, 0u, 0u, ray, payload);
 
     hitT = payload.t;
     hitFace = payload.face;
+    hitInstance = payload.instanceId;
     return (payload.matIndex == 0xFFFFFFFFu) ? -1 : (int)payload.matIndex;
 }
 
@@ -99,10 +111,10 @@ bool ShadowRayVisible(float3 originGrid, float3 dirGrid, float maxDistGrid)
     ray.TMax      = (maxDistGrid < INFINITE * 0.5f) ? maxDistGrid : INFINITE;
 
     VoxelPayload payload;
-    payload.t        = 0.0f;   // 默认遮挡；只有 miss 才改写成 1
-    payload.matIndex = 0u;
-    payload.face     = 0u;
-    payload._pad     = 0u;
+    payload.t          = 0.0f;   // 默认遮挡；只有 miss 才改写成 1
+    payload.matIndex   = 0u;
+    payload.face       = 0u;
+    payload.instanceId = 0u;
 
     TraceRay(g_TLAS,
              RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
@@ -148,7 +160,8 @@ float3 PathTrace(float3 roWorld, float3 rdWorld, inout uint seed, int maxDepth,
         // ---- 硬件 BVH 遍历（替代 SVO DDA）----
         float hitT;
         uint  hitFace;
-        int matIndex = TraceSceneGrid(roGrid, rdGrid, kRayTMin, INFINITE, hitT, hitFace);
+        uint  hitInstance;
+        int matIndex = TraceSceneGrid(roGrid, rdGrid, kRayTMin, INFINITE, hitT, hitFace, hitInstance);
 
         // ---- 未命中 → 天空（含 MIS 权重）----
         if (matIndex < 0)
@@ -171,8 +184,10 @@ float3 PathTrace(float3 roWorld, float3 rdWorld, inout uint seed, int maxDepth,
         }
 
         // ---- 命中点（grid）与法线 ----
+        // hitFace 是对象（砖）空间的面法线；动态岛实例带旋转变换，
+        // 必须按该实例的 row* 旋转到 grid 空间（静态 chunk 为 identity，结果不变）
         float3 hitPos   = roGrid + rdGrid * hitT;
-        float3 hitNGrid = FaceNormal(hitFace);
+        float3 hitNGrid = InstanceRotateNormal(hitInstance, FaceNormal(hitFace));
 
         if (firstRay)
             fi.worldPos = hitPos * scale + rootMin;
@@ -533,12 +548,12 @@ void VoxelMissShadow(inout VoxelPayload payload)
 [shader("intersection")]
 void VoxelIntersection()
 {
-    uint2 chunk = g_ChunkTable[InstanceID()];
+    uint2 chunk = g_ChunkTable[InstanceID()].range;
     uint  brickIdx = chunk.x + (uint)PrimitiveIndex();
     BrickRecord b = g_Bricks[brickIdx];
 
-    // 实例变换为 identity → ObjectRayOrigin/Direction 已是 grid 空间（raygen 传入的
-    // RayDesc 就是 grid 空间），此处**不可**再套一次 toGrid 变换
+    // 实例变换（仅刚体旋转+平移）由硬件变换射线：ObjectRayOrigin/Direction 已是对象（砖）空间
+    // （静态 chunk 为 identity → 与 grid 空间一致；动态岛旋转后同样正确）
     float3 ro = ObjectRayOrigin();
     float3 rd = ObjectRayDirection();   // 单位长度 → t 即 grid 距离
 
@@ -672,13 +687,14 @@ void VoxelIntersection()
 [shader("closesthit")]
 void VoxelClosestHit(inout VoxelPayload payload, in VoxelAttributes attr)
 {
-    uint2 chunk = g_ChunkTable[InstanceID()];
+    uint2 chunk = g_ChunkTable[InstanceID()].range;
     uint  brickIdx = chunk.x + (uint)PrimitiveIndex();
     BrickRecord b = g_Bricks[brickIdx];
 
     float t = RayTCurrent();
-    payload.t    = t;
-    payload.face = attr.data.x;
+    payload.t          = t;
+    payload.face       = attr.data.x;
+    payload.instanceId = InstanceID();
 
     if ((b.flags & VOXRT_BRICK_FLAG_UNIFORM) != 0u)
     {

@@ -88,6 +88,19 @@ public sealed class VoxPathTracer
         public float emissiveScale; // 自发光体素亮度增益（<=0 按 1.0）
     }
 
+    /// <summary>
+    /// 动态岛位姿条目（送插件 RT_EVENT_UPDATE_DYNAMIC）。
+    /// row0..2 为岛在 **grid 空间** 的 3×4 行主序变换：p' = R·p + t。
+    /// </summary>
+    public struct DynamicIslandPose
+    {
+        public int slot;
+        public bool active;
+        public Vector4 row0;
+        public Vector4 row1;
+        public Vector4 row2;
+    }
+
     private Phase phase = Phase.Idle;
     private int   lastState = VoxRTInterop.StateNotInitialized;
     private bool  initAttempted;
@@ -103,6 +116,25 @@ public sealed class VoxPathTracer
     // ---- 持久非托管块 ----
     private IntPtr initDataPtr  = IntPtr.Zero;
     private IntPtr sceneDescPtr = IntPtr.Zero;
+    private readonly IntPtr[] dynamicDescPtrs = new IntPtr[2];
+    private int dynamicDescIdx;
+    private readonly List<DynamicIslandPose> pendingDynamicPoses = new List<DynamicIslandPose>(16);
+    private readonly float[] dynamicFloatScratch = new float[12];
+
+    // ---- 失稳岛脱离请求队列（下一帧 RENDER 前的 CB 内发送；结果由调用方轮询）----
+    private sealed class DetachRequest
+    {
+        public int id;
+        public int slot;
+        public int brickCount;
+        public IntPtr bricksPtr;
+        public IntPtr statusPtr;   // -1 = 未处理；插件写 0 失败 / 1 成功
+        public IntPtr descPtr;
+        public bool issued;
+    }
+    private readonly List<DetachRequest> detachRequests = new List<DetachRequest>();
+    private readonly List<DetachRequest> zombieDetachRequests = new List<DetachRequest>();
+    private int nextDetachRequestId = 1;
     private readonly IntPtr[] renderDescPtrs = new IntPtr[RenderSlotCount];
     private readonly IntPtr[] matrixPtrs     = new IntPtr[RenderSlotCount];
     private readonly IntPtr[] vecPtrs        = new IntPtr[RenderSlotCount];
@@ -247,11 +279,21 @@ public sealed class VoxPathTracer
         ReleaseBuildPins();
         RetireEditBlocks();
 
+        // 已废弃的脱离请求（上一帧已发出的事件已执行完）→ 回收
+        for (int i = 0; i < zombieDetachRequests.Count; i++) FreeDetachRequest(zombieDetachRequests[i]);
+        zombieDetachRequests.Clear();
+
+        // 0. 失稳岛脱离（必须先于 UPDATE_VOXELS / RENDER；插件侧静态清岛位 + 岛 BLAS + TLAS UPDATE）
+        if (detachRequests.Count > 0) IssuePendingDetaches(cb);
+
         // 1. 编辑增量必须严格先于 RENDER（同一 CB 内自然有序，且不重建 BLAS）
         if (pendingEdits.Count >= 4) IssueUpdateVoxels(cb);
 
         // 2. 自发光光源表（删除发光体素后重建）同样先于 RENDER
         if (emissiveDirty) IssueUpdateEmissive(cb);
+
+        // 2.5 动态岛位姿（失稳岛刚体运动；每帧仅当有 awake 岛时发送）同样先于 RENDER
+        if (pendingDynamicPoses.Count > 0) IssueUpdateDynamic(cb);
 
         // 3. 渲染
         IntPtr descPtr = WriteRenderDesc(p);
@@ -329,6 +371,196 @@ public sealed class VoxPathTracer
         if (phase == Phase.Rendering) SetPhase(Phase.ScenePending);
     }
 
+    // ============================================================
+    //  动态岛（失稳岛脱离 / 每帧位姿同步）
+    // ============================================================
+
+    /// <summary>
+    /// 排队一个失败的脱离开销：构建非托管 DetachBrick 数组 + status 指针（-1 哨兵）。
+    /// 实际事件在下一帧 SubmitRender 的 CB 内（RENDER 之前）随 UPDATE_VOXELS 同模式发出，
+    /// 结果由调用方用 <see cref="TryPollDetachResult"/> 轮询（插件写 0=失败 / 1=成功）。
+    /// 返回请求 id（>=1）；失败返回 -1。
+    /// </summary>
+    public int RequestDetachIsland(int slot, IReadOnlyList<IslandBrickMask> bricks)
+    {
+        if (phase == Phase.Unavailable) return -1;
+        if (bricks == null || bricks.Count == 0) return -1;
+        if (slot < 0 || slot >= VoxRTInterop.DynInstCapacity) return -1;
+        if (!RefreshState()) return -1;
+        if (lastState != VoxRTInterop.StateReady) return -1;
+
+        int count = bricks.Count;
+        int stride = VoxRTInterop.DetachBrickBytes;
+        IntPtr buf = Marshal.AllocHGlobal(stride * count);
+        for (int i = 0; i < count; i++)
+        {
+            IslandBrickMask b = bricks[i];
+            int off = i * stride;
+            Marshal.WriteInt32(buf, off + 0, b.bx);
+            Marshal.WriteInt32(buf, off + 4, b.by);
+            Marshal.WriteInt32(buf, off + 8, b.bz);
+            uint[] occ = b.occ;
+            for (int w = 0; w < VoxRTInterop.BrickOccU32; w++)
+            {
+                uint v = (occ != null && w < occ.Length) ? occ[w] : 0u;
+                Marshal.WriteInt32(buf, off + 12 + w * 4, unchecked((int)v));
+            }
+        }
+
+        IntPtr statusPtr = Marshal.AllocHGlobal(4);
+        Marshal.WriteInt32(statusPtr, -1);
+        IntPtr descPtr = Marshal.AllocHGlobal(Marshal.SizeOf<VoxRTInterop.DetachIslandDesc>());
+
+        var req = new DetachRequest
+        {
+            id = nextDetachRequestId++,
+            slot = slot,
+            brickCount = count,
+            bricksPtr = buf,
+            statusPtr = statusPtr,
+            descPtr = descPtr,
+            issued = false,
+        };
+        detachRequests.Add(req);
+        return req.id;
+    }
+
+    /// <summary>
+    /// 轮询脱离结果。返回 true = 已完成（success 有效），并回收请求非托管内存；
+    /// 返回 false = 尚未发出或插件尚未处理完。
+    /// </summary>
+    public bool TryPollDetachResult(int requestId, out bool success)
+    {
+        success = false;
+        for (int i = 0; i < detachRequests.Count; i++)
+        {
+            DetachRequest req = detachRequests[i];
+            if (req.id != requestId) continue;
+            if (!req.issued) return false;
+            int st = Marshal.ReadInt32(req.statusPtr);
+            if (st < 0) return false;
+            success = (st == 1);
+            FreeDetachRequest(req);
+            detachRequests.RemoveAt(i);
+            return true;
+        }
+        return true;   // 请求不存在（已被丢弃）→ 视为失败完成
+    }
+
+    /// <summary>丢弃全部未完成脱离请求（场景重建 / 世界失效时调用）。已发出的事件保留到下一帧回收。</summary>
+    public void DropDetachRequests()
+    {
+        for (int i = 0; i < detachRequests.Count; i++)
+        {
+            DetachRequest req = detachRequests[i];
+            if (req.issued) zombieDetachRequests.Add(req);
+            else FreeDetachRequest(req);
+        }
+        detachRequests.Clear();
+    }
+
+    /// <summary>单帧最多送出去的 DETACH 砖数（超出的请求留到下帧，摊开 GPU 建岛 BLAS/TLAS UPDATE 的尖峰）。</summary>
+    private const int DetachBricksPerRenderFrame = 8192;
+
+    private void IssuePendingDetaches(CommandBuffer cb)
+    {
+        int bricksBudget = DetachBricksPerRenderFrame;
+        bool anyIssued = false;
+        for (int i = 0; i < detachRequests.Count; i++)
+        {
+            DetachRequest req = detachRequests[i];
+            if (req.issued) continue;
+            // 每帧砖预算：保证至少发 1 个（即便单岛超过预算），其余顺延到下一帧
+            if (anyIssued && req.brickCount > bricksBudget) break;
+            var desc = new VoxRTInterop.DetachIslandDesc
+            {
+                instanceSlot = req.slot,
+                brickCount = req.brickCount,
+                bricks = req.bricksPtr,
+                outStatus = req.statusPtr,
+            };
+            DLSSInterop.WriteStruct(req.descPtr, ref desc);
+            VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventDetachIsland, req.descPtr);
+            req.issued = true;
+            anyIssued = true;
+            bricksBudget -= req.brickCount;
+        }
+    }
+
+    private static void FreeDetachRequest(DetachRequest req)
+    {
+        if (req == null) return;
+        if (req.bricksPtr != IntPtr.Zero) { Marshal.FreeHGlobal(req.bricksPtr); req.bricksPtr = IntPtr.Zero; }
+        if (req.statusPtr != IntPtr.Zero) { Marshal.FreeHGlobal(req.statusPtr); req.statusPtr = IntPtr.Zero; }
+        if (req.descPtr != IntPtr.Zero) { Marshal.FreeHGlobal(req.descPtr); req.descPtr = IntPtr.Zero; }
+    }
+
+    /// <summary>
+    /// 暂存本帧动态岛位姿（下一帧 SubmitRender 时随 UPDATE_DYNAMIC 事件在 RENDER 前发出）。
+    /// 调用方（VoxelIslandManager.LateUpdate）每帧传当前 awake 岛集合；下一次调用会整体替换。
+    /// </summary>
+    public void SetDynamicTransforms(IReadOnlyList<DynamicIslandPose> poses)
+    {
+        pendingDynamicPoses.Clear();
+        if (poses == null) return;
+        for (int i = 0; i < poses.Count; i++) pendingDynamicPoses.Add(poses[i]);
+    }
+
+    /// <summary>当前场景是否还有自发光体素（无则岛自发光簿记可整段跳过）。</summary>
+    public bool HasEmissiveVoxels => emissiveVoxels.Count > 0;
+
+    /// <summary>
+    /// 岛体素脱离静态世界后的自发光簿记：从 NEE 光源表移除这些体素（不加 pendingEdits，
+    /// 因为静态侧的删除已由插件的 DETACH_ISLAND 完成）。
+    /// </summary>
+    public void NotifyIslandDetachedEmissive(IReadOnlyList<Vector3Int> voxels)
+    {
+        if (phase == Phase.Unavailable || voxels == null || emissiveVoxels.Count == 0) return;
+        for (int i = 0; i < voxels.Count; i++)
+            if (emissiveVoxels.Remove(voxels[i])) emissiveDirty = true;
+    }
+
+    /// <summary>分帧切片版本：只处理 voxels[start..start+count) 一段（大岛的自发光簿记按帧预算摊销）。</summary>
+    public void NotifyIslandDetachedEmissive(List<Vector3Int> voxels, int start, int count)
+    {
+        if (phase == Phase.Unavailable || voxels == null || emissiveVoxels.Count == 0) return;
+        int end = Mathf.Min(voxels.Count, start + count);
+        for (int i = start; i < end; i++)
+            if (emissiveVoxels.Remove(voxels[i])) emissiveDirty = true;
+    }
+
+    private void IssueUpdateDynamic(CommandBuffer cb)
+    {
+        int count = pendingDynamicPoses.Count;
+        if (count <= 0) { pendingDynamicPoses.Clear(); return; }
+
+        int stride = VoxRTInterop.DynamicTransformBytes;
+        IntPtr block = Marshal.AllocHGlobal(stride * count);
+        for (int i = 0; i < count; i++)
+        {
+            DynamicIslandPose p = pendingDynamicPoses[i];
+            int off = i * stride;
+            Marshal.WriteInt32(block, off + 0, p.slot);
+            Marshal.WriteInt32(block, off + 4, p.active ? 1 : 0);
+            float[] f = dynamicFloatScratch;
+            f[0] = p.row0.x; f[1] = p.row0.y; f[2] = p.row0.z; f[3] = p.row0.w;
+            f[4] = p.row1.x; f[5] = p.row1.y; f[6] = p.row1.z; f[7] = p.row1.w;
+            f[8] = p.row2.x; f[9] = p.row2.y; f[10] = p.row2.z; f[11] = p.row2.w;
+            Marshal.Copy(f, 0, IntPtr.Add(block, off + 8), 12);
+        }
+        // 渲染线程异步消费 → 延迟释放（与编辑块同一回收队列）
+        retiredEditBlocks.Add(new KeyValuePair<int, IntPtr>(frameCounter, block));
+
+        int slot = 1 - dynamicDescIdx;
+        dynamicDescIdx = slot;
+        if (dynamicDescPtrs[slot] == IntPtr.Zero)
+            dynamicDescPtrs[slot] = Marshal.AllocHGlobal(Marshal.SizeOf<VoxRTInterop.SetDynamicDesc>());
+        var desc = new VoxRTInterop.SetDynamicDesc { items = block, count = count, reserved = 0 };
+        DLSSInterop.WriteStruct(dynamicDescPtrs[slot], ref desc);
+        VoxRTInterop.IssuePluginEvent(cb, VoxRTInterop.EventUpdateDynamic, dynamicDescPtrs[slot]);
+        pendingDynamicPoses.Clear();
+    }
+
     /// <summary>释放插件资源与全部持久非托管块；可重复调用（OnEnable 会重新走 INIT）。</summary>
     public void Shutdown()
     {
@@ -351,6 +583,14 @@ public sealed class VoxPathTracer
 
         FreeHGlobal(ref initDataPtr);
         FreeHGlobal(ref sceneDescPtr);
+        for (int i = 0; i < detachRequests.Count; i++) FreeDetachRequest(detachRequests[i]);
+        detachRequests.Clear();
+        for (int i = 0; i < zombieDetachRequests.Count; i++) FreeDetachRequest(zombieDetachRequests[i]);
+        zombieDetachRequests.Clear();
+        for (int i = 0; i < dynamicDescPtrs.Length; i++)
+            FreeHGlobal(ref dynamicDescPtrs[i]);
+        pendingDynamicPoses.Clear();
+        dynamicDescIdx = 0;
         for (int i = 0; i < RenderSlotCount; i++)
         {
             FreeHGlobal(ref renderDescPtrs[i]);

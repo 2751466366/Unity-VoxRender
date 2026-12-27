@@ -81,6 +81,21 @@ cbuffer FrameCB : register(b0)
 };
 
 // ============================================================================
+//  chunkTable 项（64B，与 C++ VoxVkInstanceEntryGpu 逐字节一致）
+//    静态 chunk：range = {brickBase,brickCount}，row* = identity
+//    动态岛槽：  range 指向动态砖区，row* = 当前岛在 grid 空间的 3×4 变换
+// ============================================================================
+struct InstanceEntry
+{
+    uint2  range;   // +0   x = brickBase, y = brickCount
+    uint   _pad0;   // +8
+    uint   _pad1;   // +12
+    float4 row0;    // +16  R 行 0 (xyz) + 平移 x (w)
+    float4 row1;    // +32  R 行 1 (xyz) + 平移 y (w)
+    float4 row2;    // +48  R 行 2 (xyz) + 平移 z (w)
+};                  // 共 64B
+
+// ============================================================================
 //  资源绑定（寄存器号与 VoxVkPipeline.cpp 的 descriptor set layout 一一对应）
 // ============================================================================
 StructuredBuffer<BrickRecord> g_Bricks        : register(t0);
@@ -89,7 +104,7 @@ StructuredBuffer<float4>      g_Materials     : register(t2);
 StructuredBuffer<float4>      g_EmissiveLights: register(t3);
 StructuredBuffer<float2>      g_EmissiveAlias : register(t4);
 TextureCube                   g_Sky           : register(t5);
-StructuredBuffer<uint2>       g_ChunkTable    : register(t6); // x = brickBase, y = brickCount
+StructuredBuffer<InstanceEntry> g_ChunkTable   : register(t6); // 每实例 64B（见 InstanceEntry）
 RaytracingAccelerationStructure g_TLAS        : register(t7); // 描述符表内的 SRV(维度 RAYTRACING_ACCELERATION_STRUCTURE)
 
 SamplerState g_SkySampler : register(s0); // 静态采样器（LINEAR / CLAMP / MIP）
@@ -108,8 +123,8 @@ struct VoxelPayload
 {
     float t;        // 命中距离（世界参数）；miss = -1；阴影射线 = 0 遮挡 / 1 可见
     uint  matIndex; // 命中体素材质
-    uint  face;     // 进入面: 0=+X 1=-X 2=+Y 3=-Y 4=+Z 5=-Z
-    uint  _pad;
+    uint  face;     // 进入面: 0=+X 1=-X 2=+Y 3=-Y 4=+Z 5=-Z（对象空间）
+    uint  instanceId; // CHS 写入 InstanceID()（raygen 据此查变换旋转法线）；miss/阴影固定 0
 };
 
 struct VoxelAttributes

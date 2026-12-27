@@ -183,16 +183,30 @@ const char*     VoxVkCmd_LastFail();
 // ============================================================================
 //  Scene：BUILD_SCENE / UPDATE_VOXELS
 // ============================================================================
+
+// chunkTable 项（64B，与 shader InstanceEntry 逐字节一致）：
+//   静态 chunk：brickBase/brickCount 指向静态砖区，row* = identity
+//   动态岛槽（索引 chunkCount + slot）：row* = 当前岛在 grid 空间的 3×4 变换
+struct VoxVkInstanceEntryGpu
+{
+    uint32_t brickBase;
+    uint32_t brickCount;
+    uint32_t pad0;
+    uint32_t pad1;
+    float    row[3][4];
+};
+static_assert(sizeof(VoxVkInstanceEntryGpu) == 64, "InstanceEntry must be 64B");
+
 struct VoxVkSceneGpu
 {
-    VkBufferObj bricks;       // BrickRecord[96B]
+    VkBufferObj bricks;       // BrickRecord[96B]（静态砖 + 动态区预留）
     VkBufferObj cells;        // uint
     VkBufferObj materials;    // float4 × 3 / 材质（48B）
     VkBufferObj emissive;     // float4
     VkBufferObj alias;        // float2
-    VkBufferObj chunkTable;   // uint2
-    VkBufferObj aabbs;        // 6 float / 砖（BLAS 输入）
-    VkBufferObj instances;    // VkAccelerationStructureInstanceKHR[]
+    VkBufferObj chunkTable;   // VoxVkInstanceEntryGpu[64B]（静态 chunk + 动态槽）
+    VkBufferObj aabbs;        // 6 float / 砖（BLAS 输入；静态砖 + 动态区预留）
+    VkBufferObj instances;    // VkAccelerationStructureInstanceKHR[]（静态 + 动态槽）
     VkBufferObj scratch;      // AS scratch（建完保留到下一次构建）
 
     VkBufferObj tlasBuffer;
@@ -210,6 +224,20 @@ struct VoxVkSceneGpu
     int32_t  rootMin[3] = { 0, 0, 0 };
     bool     ready = false;
 
+    // ---- 动态岛区（DETACH_ISLAND / UPDATE_DYNAMIC）----
+    uint32_t staticInstCount = 0;    // 静态 TLAS instance 数（<= chunkCount，空 chunk 不入 TLAS）
+    uint32_t tlasCapacity = 0;      // TLAS 固定容量 = staticInstCount + dynInstCap
+    uint32_t dynInstCap = 0;        // 动态实例槽数
+    uint32_t dynBrickCap = 0;       // 动态砖区容量
+    uint32_t dynBrickCursor = 0;    // 动态砖区已用游标
+
+    std::vector<VkBufferObj>                 dynBlasBuffers;  // 每岛 BLAS 存储缓冲
+    std::vector<VkAccelerationStructureKHR>  dynBlas;         // 每岛 BLAS
+    std::vector<uint8_t>                     dynSlotUsed;     // 槽占用标记
+    VkBufferObj                              dynScratch;      // 岛 BLAS 构建 scratch（复用）
+    std::vector<VkAccelerationStructureInstanceKHR> instanceCpu; // TLAS instance CPU 镜像
+    std::vector<VoxVkInstanceEntryGpu>       chunkEntryCpu;   // chunkTable CPU 镜像
+
     VoxSceneCpu cpu;   // 编辑零重建所需的 CPU 镜像
 };
 
@@ -222,6 +250,8 @@ bool VoxVkScene_Build(const RTSceneDesc* desc, VkCommandBuffer cmd);
 void VoxVkScene_Release();
 bool VoxVkScene_UpdateVoxels(const RTVoxelDelta* delta, VkCommandBuffer cmd);
 bool VoxVkScene_UpdateEmissive(const RTEmissiveUpdate* upd, VkCommandBuffer cmd);
+bool VoxVkScene_DetachIsland(const RTDetachIslandDesc* desc, VkCommandBuffer cmd);
+bool VoxVkScene_UpdateDynamic(const RTSetDynamicDesc* desc, VkCommandBuffer cmd);
 
 // ============================================================================
 //  Pipeline：RTPSO + SBT
